@@ -48,6 +48,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   timeout was returned. Blank lines after the end-of-file record no longer
   turn a flash that is proceeding into a write timeout either; records after
   it are still an error, since the device ignores them.
+- With no name, the port-less `FleaConnector::connect(None, None)` (and so
+  `IdleFleaScope::connect(None, None)`) connects to any FleaScope. It only
+  accepted the USB product name `FleaScope`, while firmware 4 reports its
+  hostname, `Flea-Scope` by default and after every `upgrade`, so it failed
+  with `DeviceNotFound`.
 
 ## [1.1.0] — 2026-11-23
 
