@@ -53,6 +53,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   the new `FleaTerminalError::FrequencyOutOfRange` before sending it. The
   firmware stopped the generator for such a frequency and printed nothing, so
   `Ok(())` was returned for a dead output. `0` still stops the generator.
+- With no name, the port-less `FleaConnector::connect(None, None)` (and so
+  `IdleFleaScope::connect(None, None)`) connects to any FleaScope. It only
+  accepted the USB product name `FleaScope`, while firmware 4 reports its
+  hostname, `Flea-Scope` by default and after every `upgrade`, so it failed
+  with `DeviceNotFound`.
 
 ## [1.1.0] — 2026-11-23
 
