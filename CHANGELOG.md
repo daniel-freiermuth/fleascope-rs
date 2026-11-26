@@ -39,6 +39,13 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
 - Connecting, `cancel()` and the resync after a failed command no longer hang
   on a device that keeps sending: draining the port gives up after 1 s with
   `FleaTerminalError::Timeout`.
+- `IdleFleaTerminal::flash_upgrade` reports a record the device rejects
+  (bad checksum, record, count or type) as `FlashUpgradeError::UpgradeFailed`
+  with the device's output instead of `Terminal(Io(TimedOut))`: the device
+  stops reading records after rejecting one, so the next write stalled and its
+  timeout was returned. Blank lines after the end-of-file record no longer
+  turn a flash that is proceeding into a write timeout either; records after
+  it are still an error, since the device ignores them.
 
 ## [1.1.0] — 2026-11-23
 
