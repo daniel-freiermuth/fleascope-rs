@@ -418,9 +418,9 @@ impl IdleFleaTerminal {
                     && let Ok((output, matched)) = self
                         .inner
                         .read_until_pattern(&[UPGRADE_DONE, UPGRADE_FAILED], UPGRADE_STALL_TIMEOUT)
-                    && (matched == 1 || only_blank_lines_after_eof(hex_lines))
+                    && (matched == 1 || hex_lines.iter().any(|l| is_eof_record(l)))
                 {
-                    return upgrade_outcome(&output, matched);
+                    return upgrade_outcome(&output, matched, hex_lines);
                 }
                 return Err(e.into());
             }
@@ -432,17 +432,30 @@ impl IdleFleaTerminal {
         let (output, matched) = self
             .inner
             .read_until_pattern(&[UPGRADE_DONE, UPGRADE_FAILED], UPGRADE_FINISH_TIMEOUT)?;
-        upgrade_outcome(&output, matched)
+        upgrade_outcome(&output, matched, hex_lines)
     }
 }
 
 /// Map what [`IdleFleaTerminal::flash_upgrade`] read, and the index of the
 /// matched pattern in `[UPGRADE_DONE, UPGRADE_FAILED]`, to its result.
-fn upgrade_outcome(output: &[u8], matched: usize) -> Result<(), FlashUpgradeError> {
+/// `paste done!` is no success if `hex_lines` has records after the
+/// end-of-file record: the device ignored them, whether or not their writes
+/// stalled.
+fn upgrade_outcome(
+    output: &[u8],
+    matched: usize,
+    hex_lines: &[&str],
+) -> Result<(), FlashUpgradeError> {
     if matched == 1 {
         return Err(FlashUpgradeError::UpgradeFailed(
             String::from_utf8_lossy(output).into_owned(),
         ));
+    }
+    if hex_lines.iter().any(|l| is_eof_record(l)) && !only_blank_lines_after_eof(hex_lines) {
+        return Err(FlashUpgradeError::UpgradeFailed(format!(
+            "records after the end-of-file record were not flashed: {}",
+            String::from_utf8_lossy(output)
+        )));
     }
     Ok(())
 }
@@ -1637,14 +1650,22 @@ pub(crate) mod tests {
                 .sum();
             let mut idle = idle_fake_device(FakeDevice::new(0, Some(budget), 1));
             match idle.flash_upgrade(&records, |_| {}) {
-                Err(FlashUpgradeError::Terminal(FleaTerminalError::Io(e))) => {
-                    assert_eq!(e.kind(), ErrorKind::TimedOut);
-                }
-                Err(e) => panic!("{accepted} lines accepted: unexpected error: {e}"),
-                Ok(()) => panic!(
-                    "{accepted} lines accepted: flash_upgrade() succeeded with records after EOF"
-                ),
+                Err(FlashUpgradeError::UpgradeFailed(_)) => {}
+                other => panic!("{accepted} lines accepted: expected UpgradeFailed, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn flash_upgrade_errors_when_records_after_eof_are_buffered() {
+        // No write stalls: the records after the end-of-file record sit in
+        // host buffers, the device still answers `paste done!` for the
+        // truncated image, and that must not be reported as success.
+        let records = [":020000040000FA", ":00000001FF", ":04000000CAFEBABEBC", ""];
+        let mut idle = idle_fake_device(FakeDevice::new(0, None, 0));
+        match idle.flash_upgrade(&records, |_| {}) {
+            Err(FlashUpgradeError::UpgradeFailed(_)) => {}
+            other => panic!("expected UpgradeFailed, got {other:?}"),
         }
     }
 }
