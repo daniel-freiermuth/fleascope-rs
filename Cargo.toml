@@ -14,7 +14,7 @@ name = "fleascope_rs"
 path = "src/lib.rs"
 
 [dependencies]
-serialport = "4.8.1"
+serialport = "4.10.1"
 log = "0.4.29"
 tracing = "0.1"
 thiserror = "2.0.18"
