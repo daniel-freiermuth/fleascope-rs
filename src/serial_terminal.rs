@@ -91,18 +91,28 @@ impl StatelessFleaTerminal {
             .timeout(Duration::from_millis(70))
             .open()?;
 
+        Self::from_serial(serial)
+    }
+
+    /// Wrap a freshly opened port and drain what the device already sent.
+    /// CTRL-C first stops a `stream` or `digital_stream` an earlier session
+    /// left running, which would otherwise keep the drain from going quiet.
+    fn from_serial(serial: Box<dyn SerialPort>) -> Result<Self, FleaTerminalError> {
         let mut terminal = Self { serial };
 
+        terminal.send_ctrl_c()?;
         terminal.flush()?;
         Ok(terminal)
     }
 
-    /// Flush the serial buffer. Fails with `Timeout` if the device is still
-    /// sending after `FLUSH_TIMEOUT`.
+    /// Discard what the device has sent. Fails with `Timeout` if the device is
+    /// still sending after `FLUSH_TIMEOUT`. Only input is cleared: clearing
+    /// output would discard a CTRL-C written just before that has not reached
+    /// the device yet.
     fn flush(&mut self) -> Result<(), FleaTerminalError> {
         let start = Instant::now();
         log::debug!("Flushing serial port buffers once");
-        self.serial.clear(serialport::ClearBuffer::All)?;
+        self.serial.clear(serialport::ClearBuffer::Input)?;
         while self.serial.bytes_to_read()? > 0 {
             log::debug!("Flushing serial port buffers twice");
             self.serial.clear(serialport::ClearBuffer::Input)?;
@@ -1021,6 +1031,8 @@ pub(crate) mod tests {
     /// after 1ms, though nothing is pending right after `clear()`. With
     /// `chatter_pending`, `bytes_to_read()` reports `CHATTER` pending even
     /// right after `clear()`, like a device sending faster than it is cleared.
+    /// With `ctrl_c_stops_chatter`, CTRL-C ends the chatter instead, like a
+    /// `stream` left running that CTRL-C stops.
     pub(crate) struct FakeDevice {
         line: Vec<u8>,
         replies: std::cell::RefCell<VecDeque<u8>>,
@@ -1035,6 +1047,7 @@ pub(crate) mod tests {
         max_read: usize,
         chatty: bool,
         chatter_pending: bool,
+        ctrl_c_stops_chatter: bool,
         pub(crate) ver_reply: &'static str,
     }
 
@@ -1059,6 +1072,7 @@ pub(crate) mod tests {
                 ver_reply: "1.0",
                 chatty: false,
                 chatter_pending: false,
+                ctrl_c_stops_chatter: false,
             }
         }
     }
@@ -1111,7 +1125,12 @@ pub(crate) mod tests {
             let mut replies = self.replies.borrow_mut();
             for &b in &buf[..n] {
                 match b {
-                    0x03 => self.line.clear(),
+                    0x03 => {
+                        self.line.clear();
+                        if self.ctrl_c_stops_chatter {
+                            self.chatty = false;
+                        }
+                    }
                     b'\n' => {
                         let ver_reply;
                         let reply: &[u8] = match self.line.as_slice() {
@@ -1550,6 +1569,26 @@ pub(crate) mod tests {
             }
             Ok(other) => panic!("expected Timeout error, got {other:?}"),
             Err(_) => panic!("connecting did not return within 15s on a flooding device"),
+        }
+    }
+
+    #[test]
+    fn opening_a_port_stops_a_stream_left_running() {
+        // A device still streaming from an earlier session that was never
+        // stopped; CTRL-C ends the stream.
+        let mut device = FakeDevice::new(0, None, 0);
+        device.chatty = true;
+        device.ctrl_c_stops_chatter = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = StatelessFleaTerminal::from_serial(Box::new(device))
+                .and_then(|s| IdleFleaTerminal::try_from(s).map(drop).map_err(|(_, e)| e));
+            let _ = tx.send(result.err());
+        });
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(None) => {}
+            Ok(Some(e)) => panic!("connecting to a streaming device failed: {e:?}"),
+            Err(_) => panic!("connecting did not return within 15s on a streaming device"),
         }
     }
 
