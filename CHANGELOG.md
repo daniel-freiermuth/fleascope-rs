@@ -41,6 +41,10 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
 - Connecting, `cancel()` and the resync after a failed command no longer hang
   on a device that keeps sending: draining the port gives up after 1 s with
   `FleaTerminalError::Timeout`.
+- Connecting to a device still streaming from an earlier session (a
+  `StreamingScope` or `DigitalStreamingScope` dropped without `stop()`, or a
+  killed process) no longer fails with `FleaTerminalError::Timeout`: opening
+  the port sends CTRL-C before draining it, which stops the stream.
 - `IdleFleaTerminal::flash_upgrade` reports a record the device rejects
   (bad checksum, record, count or type) as `FlashUpgradeError::UpgradeFailed`
   with the device's output instead of `Terminal(Io(TimedOut))`: the device
