@@ -303,11 +303,10 @@ mod tests {
                     let _ = master.write(b"2048,1ff\r\n");
                 }
                 std::thread::sleep(Duration::from_millis(20));
-                match master.read(&mut buf) {
-                    Ok(n) => received.extend_from_slice(&buf[..n]),
-                    // Nothing sent yet, or the host has not opened the port
-                    // yet or closed it already (EIO).
-                    Err(_) => {}
+                // An error means nothing sent yet, or the host has not opened
+                // the port yet or closed it already (EIO).
+                if let Ok(n) = master.read(&mut buf) {
+                    received.extend_from_slice(&buf[..n]);
                 }
                 if received.contains(&0x03) {
                     streaming = false;
