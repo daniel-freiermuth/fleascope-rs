@@ -42,6 +42,15 @@ impl Waveform {
             Self::Ekg => "ekg",
         }
     }
+
+    /// Frequencies (Hz) the firmware's `wave()` generates for this waveform.
+    /// It multiplies non-square frequencies by its 100 samples per period.
+    fn frequency_range(self) -> std::ops::RangeInclusive<i32> {
+        match self {
+            Self::Square => 10..=4_000_000,
+            Self::Sine | Self::Triangle | Self::Ekg => 2..=40_000,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -365,10 +374,25 @@ impl IdleFleaScope {
 
     /// Set the waveform generator
     ///
+    /// `hz` must be `0` or within the waveform's range: `10..=4_000_000` for
+    /// [`Waveform::Square`], `2..=40_000` for the others. `0` stops the
+    /// generator. Any other `hz` returns
+    /// [`FleaTerminalError::FrequencyOutOfRange`] without contacting the
+    /// device, so the previous waveform keeps running; the firmware would stop
+    /// the generator without reporting an error.
+    ///
     /// Returns [`FleaTerminalError::UnexpectedResponse`] if the firmware prints
-    /// anything in reply, e.g. `bad frequency` for `hz` outside `0..=10_000_000`;
-    /// the previous waveform then keeps running.
+    /// anything in reply.
     pub fn set_waveform(&mut self, waveform: Waveform, hz: i32) -> Result<(), FleaTerminalError> {
+        let range = waveform.frequency_range();
+        if hz != 0 && !range.contains(&hz) {
+            return Err(FleaTerminalError::FrequencyOutOfRange {
+                waveform: waveform.as_str(),
+                hz,
+                min: *range.start(),
+                max: *range.end(),
+            });
+        }
         let command = format!("wave {} {}", waveform.as_str(), hz);
         let reply = self.serial.exec_sync(&command, Some(COMMAND_TIMEOUT))?;
         let reply = String::from_utf8_lossy(&reply);
@@ -1199,20 +1223,49 @@ mod tests {
     #[test]
     fn set_waveform_reports_rejected_frequency() {
         let mut scope = connect_with_version("4.0.0 (checksum 0x1a2b)").expect("4.0.0 accepted");
-        scope
-            .set_waveform(Waveform::Sine, 0)
-            .expect("0 Hz accepted");
-        scope
-            .set_waveform(Waveform::Sine, 10_000_000)
-            .expect("10 MHz accepted");
+        for (waveform, hz) in [
+            (Waveform::Sine, 0),
+            (Waveform::Sine, 2),
+            (Waveform::Sine, 40_000),
+            (Waveform::Square, 10),
+            (Waveform::Square, 4_000_000),
+        ] {
+            scope
+                .set_waveform(waveform, hz)
+                .unwrap_or_else(|e| panic!("{waveform:?} {hz}: {e}"));
+        }
         for hz in [-1, 10_000_001] {
             assert!(
                 matches!(
-                    scope.set_waveform(Waveform::Sine, hz),
-                    Err(FleaTerminalError::UnexpectedResponse { ref response, .. })
-                        if &**response == "bad frequency"
+                    scope.set_waveform(Waveform::Square, hz),
+                    Err(FleaTerminalError::FrequencyOutOfRange { hz: h, .. }) if h == hz
                 ),
                 "{hz}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_waveform_rejects_frequency_outside_waveform_range() {
+        // fleascope-hal.c wave(): square needs 10..=4_000_000 Hz, sine,
+        // triangle and ekg need 2..=40_000 Hz. Anything else passes run2.c's
+        // gate, stops the generator and prints nothing.
+        let mut scope = connect_with_version("4.0.0 (checksum 0x1a2b)").expect("4.0.0 accepted");
+        for (waveform, hz) in [
+            (Waveform::Sine, 1),
+            (Waveform::Sine, 40_001),
+            (Waveform::Sine, 10_000_000),
+            (Waveform::Triangle, 50_000),
+            (Waveform::Ekg, 1),
+            (Waveform::Square, 9),
+            (Waveform::Square, 4_000_001),
+        ] {
+            assert!(
+                matches!(
+                    scope.set_waveform(waveform, hz),
+                    Err(FleaTerminalError::FrequencyOutOfRange { hz: h, .. }) if h == hz
+                ),
+                "{waveform:?} {hz}"
             );
         }
     }
