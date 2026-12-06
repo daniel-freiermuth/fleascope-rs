@@ -20,11 +20,11 @@
 //! ### Device Connection and Basic Usage
 //!
 //! ```rust,no_run
-//! use fleascope_rs::{IdleFleaScope, DigitalTrigger, Waveform};
+//! use fleascope_rs::{DeviceSelector, IdleFleaScope, DigitalTrigger, Waveform};
 //! use std::time::Duration;
 //!
 //! // Connect to any available FleaScope device (firmware 4.x)
-//! let (mut scope, mut x1_probe, _x10_probe) = IdleFleaScope::connect(None, None)?;
+//! let (mut scope, mut x1_probe, _x10_probe) = IdleFleaScope::connect(DeviceSelector::Default)?;
 //! // The device stores no calibration: restore the one the host saved
 //! x1_probe.set_calibration(2048.0, 1000.0);
 //!
@@ -67,11 +67,11 @@
 //! ### Data Acquisition with Triggers
 //!
 //! ```rust,no_run
-//! use fleascope_rs::{IdleFleaScope, DigitalTrigger, AnalogTrigger, BitState};
+//! use fleascope_rs::{DeviceSelector, IdleFleaScope, DigitalTrigger, AnalogTrigger, BitState};
 //! use fleascope_rs::trigger_config::AnalogTriggerBehavior;
 //! use std::time::Duration;
 //!
-//! let (mut scope, x1_probe, x10_probe) = IdleFleaScope::connect(None, None)?;
+//! let (mut scope, x1_probe, x10_probe) = IdleFleaScope::connect(DeviceSelector::Default)?;
 //!
 //! // Read with digital trigger
 //! let digital_trigger = DigitalTrigger::start_capturing_when()
@@ -101,14 +101,14 @@
 //! ### Device Discovery
 //!
 //! ```rust,no_run
-//! use fleascope_rs::FleaConnector;
+//! use fleascope_rs::{DeviceSelector, FleaConnector};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! // Connect to any available FleaScope device
-//! let terminal = FleaConnector::connect(None, None)?;
+//! let terminal = FleaConnector::connect(DeviceSelector::Default)?;
 //!
 //! // Or connect to a specific port
-//! let terminal = FleaConnector::connect(None, Some("/dev/ttyUSB0"))?;
+//! let terminal = FleaConnector::connect(DeviceSelector::ByPort("/dev/ttyUSB0"))?;
 //!
 //! // List available devices (iterator - memory efficient)
 //! let devices = FleaConnector::get_available_devices(None)?;
@@ -138,7 +138,7 @@ pub use serial_terminal::{
     FlashProgress, FlashUpgradeError, FleaTerminalError, IdleFleaTerminal, StatelessFleaTerminal,
 };
 
-pub use flea_connector::{FleaConnector, FleaConnectorError, FleaDevice};
+pub use flea_connector::{DeviceSelector, FleaConnector, FleaConnectorError, FleaDevice};
 
 pub use flea_scope::{
     DigitalStreamingScope, FleaProbe, IdleFleaScope, ParseError, ProbeType, ReadStatus,
