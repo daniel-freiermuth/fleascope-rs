@@ -270,6 +270,72 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "macOS ptys reject the IOSSIOSPEED ioctl serialport uses to set the baud rate on open"
+    )]
+    fn get_working_serial_stops_a_stream_left_running() {
+        use serialport::SerialPort;
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // The master end plays a device still streaming from an earlier
+        // session. It sends a packet every 20ms and only reads its input
+        // between packets, so a CTRL-C still waits in the line when the host
+        // clears its buffers right after writing it. CTRL-C stops the stream;
+        // `prompt on` answers with a prompt.
+        let (mut master, slave) = serialport::TTYPort::pair().unwrap();
+        let slave_path = SerialPort::name(&slave).unwrap();
+        drop(slave);
+        master.set_timeout(Duration::from_millis(1)).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let device_done = Arc::clone(&done);
+        let device = std::thread::spawn(move || {
+            let mut streaming = true;
+            let mut received = Vec::new();
+            let mut buf = [0u8; 64];
+            while !device_done.load(Ordering::Relaxed) {
+                if streaming {
+                    // A full line buffer stalls the write; the host drains it.
+                    let _ = master.write(b"2048,1ff\r\n");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                // An error means nothing sent yet, or the host has not opened
+                // the port yet or closed it already (EIO).
+                if let Ok(n) = master.read(&mut buf) {
+                    received.extend_from_slice(&buf[..n]);
+                }
+                if received.contains(&0x03) {
+                    streaming = false;
+                }
+                if received.ends_with(b"prompt on\n") {
+                    master.write_all(b"> ").unwrap();
+                    received.clear();
+                }
+            }
+        });
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                FleaConnector::get_working_serial_on(|| Ok(slave_path.clone()))
+                    .err()
+                    .map(|e| e.to_string()),
+            );
+        });
+        let result = rx.recv_timeout(Duration::from_secs(30));
+        done.store(true, Ordering::Relaxed);
+        device.join().unwrap();
+        match result {
+            Ok(None) => {}
+            Ok(Some(e)) => panic!("connecting to a streaming device failed: {e}"),
+            Err(_) => panic!("get_working_serial did not return within 30s on a streaming device"),
+        }
+    }
+
     #[test]
     fn test_device_validation_logic() {
         // Test the validation logic with some example data
