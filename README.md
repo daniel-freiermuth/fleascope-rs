@@ -14,11 +14,11 @@ Fast Rust library for FleaScope oscilloscope devices. High-performance data acqu
 Requires FleaScope firmware 4.x. Connect and read data in just a few lines:
 
 ```rust
-use fleascope_rs::{IdleFleaScope, DigitalTrigger};
+use fleascope_rs::{DeviceSelector, IdleFleaScope, DigitalTrigger};
 use std::time::Duration;
 
 // Connect and acquire data
-let (mut scope, mut x1, x10) = IdleFleaScope::connect(None, None)?;
+let (mut scope, mut x1, x10) = IdleFleaScope::connect(DeviceSelector::Default)?;
 x1.set_calibration(saved_zero, saved_3v3); // calibration the host stored
 let trigger_config = DigitalTrigger::start_capturing_when()
                         .is_matching()
@@ -67,7 +67,7 @@ let data = scope.read_sync(Duration::from_millis(5), trigger.into_trigger_fields
 Firmware 4 does not store probe calibration; the host keeps it.
 
 ```rust
-let (mut scope, mut x1, x10) = IdleFleaScope::connect(None, None)?;
+let (mut scope, mut x1, x10) = IdleFleaScope::connect(DeviceSelector::Default)?;
 
 // Connect probe to ground, then 3.3V
 let zero_value = x1.calibrate_0(&mut scope)?;
