@@ -48,6 +48,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   timeout was returned. Blank lines after the end-of-file record no longer
   turn a flash that is proceeding into a write timeout either; records after
   it are still an error, since the device ignores them.
+- `IdleFleaScope::set_waveform` rejects a frequency outside the waveform's
+  range (square `10..=4_000_000` Hz, sine/triangle/ekg `2..=40_000` Hz) with
+  the new `FleaTerminalError::FrequencyOutOfRange` before sending it. The
+  firmware stopped the generator for such a frequency and printed nothing, so
+  `Ok(())` was returned for a dead output. `0` still stops the generator.
 
 ## [1.1.0] — 2026-11-23
 

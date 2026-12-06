@@ -80,6 +80,14 @@ pub enum FleaTerminalError {
         command: Box<str>,
         response: Box<str>,
     },
+
+    #[error("{hz} Hz is outside the {waveform} wave range {min}..={max} Hz")]
+    FrequencyOutOfRange {
+        waveform: &'static str,
+        hz: i32,
+        min: i32,
+        max: i32,
+    },
 }
 
 impl StatelessFleaTerminal {
@@ -1128,6 +1136,7 @@ pub(crate) mod tests {
                             l if l.starts_with(b"wave ") => {
                                 // fleascope-fw run2.c, code_wave: rejects
                                 // n < 0 || n > 10000000 with "bad frequency".
+                                // fleascope-hal.c wave() prints nothing.
                                 let hz = std::str::from_utf8(l)
                                     .ok()
                                     .and_then(|s| s.rsplit(' ').next())
