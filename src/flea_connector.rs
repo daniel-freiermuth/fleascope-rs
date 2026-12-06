@@ -36,24 +36,44 @@ pub enum FleaConnectorError {
     FirmwareVersionUnparseable { raw: String },
 }
 
+/// Which `FleaScope` [`FleaConnector::connect`] opens.
+///
+/// Device name (the USB product string) and port path are both strings; naming
+/// each variant keeps one from being passed as the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeviceSelector<'a> {
+    /// The first device named `FleaScope`, the factory name.
+    #[default]
+    Default,
+    /// The first device whose USB product string is this name.
+    ByName(&'a str),
+    /// The `FleaScope` device on this serial port, e.g. `/dev/ttyUSB0`.
+    ByPort(&'a str),
+    /// The device on `port`, which must be named `name`.
+    ByNameOnPort { name: &'a str, port: &'a str },
+}
+
 pub struct FleaConnector;
 
 impl FleaConnector {
-    /// Connect to a `FleaScope` device
-    pub fn connect(
-        name: Option<&str>,
-        port: Option<&str>,
-    ) -> Result<IdleFleaTerminal, FleaConnectorError> {
-        let terminal = if let Some(port) = port {
-            log::debug!("Connecting to FleaScope on port {port}");
-            Self::validate_port(name, port)?;
-            Self::open_port(port)?
-        } else {
-            let device_name = name.unwrap_or("FleaScope");
-            Self::get_working_serial(device_name)?
-        };
+    /// Connect to the `FleaScope` device `selector` picks
+    pub fn connect(selector: DeviceSelector<'_>) -> Result<IdleFleaTerminal, FleaConnectorError> {
+        match selector {
+            DeviceSelector::Default => Self::get_working_serial("FleaScope"),
+            DeviceSelector::ByName(name) => Self::get_working_serial(name),
+            DeviceSelector::ByPort(port) => Self::connect_port(None, port),
+            DeviceSelector::ByNameOnPort { name, port } => Self::connect_port(Some(name), port),
+        }
+    }
 
-        Ok(terminal)
+    /// Open `port` after checking it belongs to a `FleaScope` (named `name`, if given)
+    fn connect_port(
+        name: Option<&str>,
+        port: &str,
+    ) -> Result<IdleFleaTerminal, FleaConnectorError> {
+        log::debug!("Connecting to FleaScope on port {port}");
+        Self::validate_port(name, port)?;
+        Self::open_port(port)
     }
 
     /// Validate that a given port corresponds to a `FleaScope` device

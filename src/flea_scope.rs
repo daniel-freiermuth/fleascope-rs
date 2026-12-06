@@ -1,4 +1,4 @@
-use crate::flea_connector::{FleaConnector, FleaConnectorError};
+use crate::flea_connector::{DeviceSelector, FleaConnector, FleaConnectorError};
 use crate::serial_terminal::{
     BusyFleaTerminal, ConnectionLostError, FleaTerminalError, IdleFleaTerminal, TerminalStatus,
 };
@@ -318,14 +318,13 @@ impl IdleFleaScope {
     /// Longest `digital_stream` sample period the firmware accepts.
     const DIGITAL_STREAM_MAX_US_PER_SAMPLE: u32 = 139_808;
 
-    /// Connect to a `FleaScope` device. Firmware 4 does not store probe
-    /// calibration, so the probes start uncalibrated; restore a calibration the
-    /// host kept with [`FleaProbe::set_calibration`] or measure one.
+    /// Connect to the `FleaScope` device `selector` picks. Firmware 4 does not
+    /// store probe calibration, so the probes start uncalibrated; restore a
+    /// calibration the host kept with [`FleaProbe::set_calibration`] or measure one.
     pub fn connect(
-        name: Option<&str>,
-        port: Option<&str>,
+        selector: DeviceSelector<'_>,
     ) -> Result<(Self, FleaProbe, FleaProbe), FleaConnectorError> {
-        let serial = FleaConnector::connect(name, port)?;
+        let serial = FleaConnector::connect(selector)?;
         let scope = Self::new(serial)?;
         Ok((
             scope,

@@ -23,6 +23,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
 - `IdleFleaScope::teardown` returns `Result<(), FleaTerminalError>` instead of
   `()`: a device that does not acknowledge `echo on` / `prompt on` within 5 s
   is reported instead of silently ignored.
+- `FleaConnector::connect` and `IdleFleaScope::connect` take a
+  `DeviceSelector` (`Default`, `ByName`, `ByPort`, `ByNameOnPort`) instead of
+  two `Option<&str>` arguments for device name and port, which could be
+  swapped without a compile error. `connect(None, Some(port))` becomes
+  `connect(DeviceSelector::ByPort(port))`.
 
 ### Changed
 - `stream` sends `stream 2333 4 16`. Firmware 4.0's plain `stream` would send
