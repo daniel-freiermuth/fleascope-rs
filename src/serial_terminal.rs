@@ -44,6 +44,15 @@ pub enum FlashUpgradeError {
 
     #[error("Upgrade failed — device output: {0}")]
     UpgradeFailed(String),
+
+    /// The image has a non-blank line at `index` in the given lines after its
+    /// first end-of-file record. The device commits at that record and
+    /// ignores the rest, so flashing it would program a truncated image;
+    /// nothing was sent to the device.
+    #[error(
+        "Image has a record after its end-of-file record (line index {index}); the device would flash a truncated image"
+    )]
+    RecordsAfterEof { index: usize },
 }
 
 #[derive(Debug)]
@@ -386,6 +395,9 @@ impl IdleFleaTerminal {
     /// Flash new firmware to the device by streaming Intel HEX records.
     ///
     /// Steps:
+    /// 0. Refuses an image with anything but blank lines after its first
+    ///    end-of-file record ([`FlashUpgradeError::RecordsAfterEof`]) without
+    ///    touching the device: it would flash a truncated image.
     /// 1. Sends the `upgrade` command.
     /// 2. Waits for the device to prompt for HEX input.
     /// 3. Streams every record line to the device. If a write times out, the
@@ -402,6 +414,20 @@ impl IdleFleaTerminal {
         mut on_progress: impl FnMut(FlashProgress),
     ) -> Result<(), FlashUpgradeError> {
         let total = hex_lines.len();
+
+        // 0. The device commits at the first end-of-file record and ignores
+        //    the rest, so refuse an image with records after it before
+        //    `upgrade` erases the parameter pages.
+        if let Some(eof) = hex_lines.iter().position(|l| is_eof_record(l))
+            && let Some(after) = hex_lines
+                .iter()
+                .skip(eof + 1)
+                .position(|l| !l.trim_ascii().is_empty())
+        {
+            return Err(FlashUpgradeError::RecordsAfterEof {
+                index: eof + 1 + after,
+            });
+        }
 
         self.ensure_synced(None)?;
         // From here on the device leaves the prompt-driven command loop: it
@@ -427,9 +453,8 @@ impl IdleFleaTerminal {
 
         // 3. Stream every HEX record. The device stops reading once it rejects
         //    a record or takes the end-of-file record, so a write then stalls
-        //    and times out; its verdict is already on the way. It ignores
-        //    whatever follows the end-of-file record, so `paste done!` only
-        //    means success if every line after that record is blank.
+        //    and times out; its verdict is already on the way. Only blank
+        //    lines can follow the end-of-file record (checked above).
         let mut record = String::new();
         for (i, line) in hex_lines.iter().enumerate() {
             record.clear();
@@ -443,7 +468,7 @@ impl IdleFleaTerminal {
                         .read_until_pattern(&[UPGRADE_DONE, UPGRADE_FAILED], UPGRADE_STALL_TIMEOUT)
                     && (matched == 1 || hex_lines.iter().any(|l| is_eof_record(l)))
                 {
-                    return upgrade_outcome(&output, matched, hex_lines);
+                    return upgrade_outcome(&output, matched);
                 }
                 return Err(e.into());
             }
@@ -455,30 +480,17 @@ impl IdleFleaTerminal {
         let (output, matched) = self
             .inner
             .read_until_pattern(&[UPGRADE_DONE, UPGRADE_FAILED], UPGRADE_FINISH_TIMEOUT)?;
-        upgrade_outcome(&output, matched, hex_lines)
+        upgrade_outcome(&output, matched)
     }
 }
 
 /// Map what [`IdleFleaTerminal::flash_upgrade`] read, and the index of the
 /// matched pattern in `[UPGRADE_DONE, UPGRADE_FAILED]`, to its result.
-/// `paste done!` is no success if `hex_lines` has records after the
-/// end-of-file record: the device ignored them, whether or not their writes
-/// stalled.
-fn upgrade_outcome(
-    output: &[u8],
-    matched: usize,
-    hex_lines: &[&str],
-) -> Result<(), FlashUpgradeError> {
+fn upgrade_outcome(output: &[u8], matched: usize) -> Result<(), FlashUpgradeError> {
     if matched == 1 {
         return Err(FlashUpgradeError::UpgradeFailed(
             String::from_utf8_lossy(output).into_owned(),
         ));
-    }
-    if hex_lines.iter().any(|l| is_eof_record(l)) && !only_blank_lines_after_eof(hex_lines) {
-        return Err(FlashUpgradeError::UpgradeFailed(format!(
-            "records after the end-of-file record were not flashed: {}",
-            String::from_utf8_lossy(output)
-        )));
     }
     Ok(())
 }
@@ -490,21 +502,6 @@ fn is_eof_record(line: &str) -> bool {
     record.first() == Some(&b':')
         && record.get(1..3) == Some(b"00")
         && record.get(7..9) == Some(b"01")
-}
-
-/// Whether `hex_lines` has an end-of-file record and only blank lines after
-/// the first one. The firmware ignores whatever follows that record, so
-/// anything else there was never flashed.
-fn only_blank_lines_after_eof(hex_lines: &[&str]) -> bool {
-    hex_lines
-        .iter()
-        .position(|l| is_eof_record(l))
-        .is_some_and(|eof| {
-            hex_lines
-                .iter()
-                .skip(eof + 1)
-                .all(|l| l.trim_ascii().is_empty())
-        })
 }
 impl TryFrom<StatelessFleaTerminal> for IdleFleaTerminal {
     type Error = (StatelessFleaTerminal, FleaTerminalError);
@@ -1728,37 +1725,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn flash_upgrade_errors_when_records_after_eof_stall() {
-        // The firmware commits at the first end-of-file record and ignores
-        // the rest, so records after it never reach the flash: the device
-        // programs a truncated image, which must not be reported as success.
-        // Lines written before the stalled one may only be queued on the
-        // host (cdc-acm write buffers), so where the write stalls says
-        // nothing about which records the device took.
+    fn flash_upgrade_rejects_records_after_eof_before_writing() {
+        // `upgrade` erases the parameter pages and the device then commits
+        // at the first end-of-file record, so an image with records after it
+        // must be refused before anything is sent. Every write to this
+        // device times out, so any write would surface as a Terminal error.
         let records = [":020000040000FA", ":00000001FF", ":04000000CAFEBABEBC", ""];
-        for accepted in 2..records.len() {
-            let budget = std::iter::once("upgrade")
-                .chain(records[..accepted].iter().copied())
-                .map(|l| l.len() + 1)
-                .sum();
-            let mut idle = idle_fake_device(FakeDevice::new(0, Some(budget), 1));
-            match idle.flash_upgrade(&records, |_| {}) {
-                Err(FlashUpgradeError::UpgradeFailed(_)) => {}
-                other => panic!("{accepted} lines accepted: expected UpgradeFailed, got {other:?}"),
-            }
+        let mut idle = idle_fake_device(FakeDevice::new(0, Some(0), usize::MAX));
+        let mut progress = 0;
+        match idle.flash_upgrade(&records, |_| progress += 1) {
+            Err(FlashUpgradeError::RecordsAfterEof { index: 2 }) => {}
+            other => panic!("expected RecordsAfterEof at index 2, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn flash_upgrade_errors_when_records_after_eof_are_buffered() {
-        // No write stalls: the records after the end-of-file record sit in
-        // host buffers, the device still answers `paste done!` for the
-        // truncated image, and that must not be reported as success.
-        let records = [":020000040000FA", ":00000001FF", ":04000000CAFEBABEBC", ""];
-        let mut idle = idle_fake_device(FakeDevice::new(0, None, 0));
-        match idle.flash_upgrade(&records, |_| {}) {
-            Err(FlashUpgradeError::UpgradeFailed(_)) => {}
-            other => panic!("expected UpgradeFailed, got {other:?}"),
-        }
+        assert_eq!(progress, 0);
     }
 }

@@ -64,8 +64,12 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   with the device's output instead of `Terminal(Io(TimedOut))`: the device
   stops reading records after rejecting one, so the next write stalled and its
   timeout was returned. Blank lines after the end-of-file record no longer
-  turn a flash that is proceeding into a write timeout either; records after
-  it are still an error, since the device ignores them.
+  turn a flash that is proceeding into a write timeout either.
+- `IdleFleaTerminal::flash_upgrade` refuses an image with records after its
+  end-of-file record with the new `FlashUpgradeError::RecordsAfterEof` before
+  sending anything. The device commits at the first end-of-file record and
+  ignores the rest, so such an image was flashed truncated (after `upgrade`
+  had erased the parameter pages) and only then reported as `UpgradeFailed`.
 - `IdleFleaScope::set_waveform` rejects a frequency outside the waveform's
   range (square `10..=4_000_000` Hz, sine/triangle/ekg `2..=40_000` Hz) with
   the new `FleaTerminalError::FrequencyOutOfRange` before sending it. The
