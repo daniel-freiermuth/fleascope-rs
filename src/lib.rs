@@ -142,6 +142,6 @@ pub use serial_terminal::{
 pub use flea_connector::{DeviceSelector, FleaConnector, FleaConnectorError, FleaDevice};
 
 pub use flea_scope::{
-    DigitalStreamingScope, FleaProbe, IdleFleaScope, ParseError, ProbeType, ReadStatus,
-    ReadingFleaScope, ScopeReading, Waveform,
+    DigitalStreamingScope, FleaProbe, IdleFleaScope, ParseError, ReadStatus, ReadingFleaScope,
+    ScopeReading, Waveform,
 };

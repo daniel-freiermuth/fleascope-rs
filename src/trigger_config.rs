@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn into_trigger_rejects_levels_below_zero_raw() {
-        let mut probe = FleaProbe::new(crate::flea_scope::ProbeType::X1);
+        let mut probe = FleaProbe::new();
         probe.set_calibration(2048.0, 1000.0);
 
         let err = AnalogTrigger::start_capturing_when(-10.0)
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn analog_trigger_rejects_nan_voltage() {
-        let mut probe = FleaProbe::new(crate::flea_scope::ProbeType::X1);
+        let mut probe = FleaProbe::new();
         probe.set_calibration(2048.0, 1000.0);
 
         let result = AnalogTrigger::start_capturing_when(f64::NAN)
