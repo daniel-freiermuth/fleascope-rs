@@ -18,6 +18,10 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   longer takes `read_calibrations`: probes start uncalibrated; restore a saved
   calibration with `FleaProbe::set_calibration` or measure one with
   `calibrate_0`/`calibrate_3v3`.
+- `ProbeType` and `ProbeType::to_multiplier` are removed, and `FleaProbe::new`
+  takes no argument (`FleaProbe` also implements `Default`). The multiplier
+  only chose the flash calibration variables removed above; conversion uses
+  the probe's own calibration, which already includes the x10 attenuation.
 - `CaptureConfigError::DigitalStreamUnsupported` is removed: every supported
   firmware has digital stream.
 - `IdleFleaScope::teardown` returns `Result<(), FleaTerminalError>` instead of

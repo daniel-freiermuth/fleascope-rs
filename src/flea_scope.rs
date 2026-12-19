@@ -10,21 +10,6 @@ use std::time::Duration;
 /// These answer right away; only a capture waits for its trigger.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProbeType {
-    X1,
-    X10,
-}
-
-impl ProbeType {
-    pub fn to_multiplier(&self) -> i32 {
-        match self {
-            Self::X1 => 1,
-            Self::X10 => 10,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub enum Waveform {
     Sine,
@@ -335,11 +320,7 @@ impl IdleFleaScope {
     ) -> Result<(Self, FleaProbe, FleaProbe), FleaConnectorError> {
         let serial = FleaConnector::connect(selector)?;
         let scope = Self::new(serial)?;
-        Ok((
-            scope,
-            FleaProbe::new(ProbeType::X1),
-            FleaProbe::new(ProbeType::X10),
-        ))
+        Ok((scope, FleaProbe::new(), FleaProbe::new()))
     }
 
     /// Create a new `FleaScope` from an existing terminal connection.
@@ -719,21 +700,16 @@ impl DigitalStreamingScope {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FleaProbe {
-    multiplier: ProbeType,
     cal_zero: Option<f64>, // value for 0V
     cal_3v3: Option<f64>,  // value-diff 0V - 3.3V
 }
 
 impl FleaProbe {
-    /// Create a new probe with the given multiplier
-    pub fn new(multiplier: ProbeType) -> Self {
-        Self {
-            multiplier,
-            cal_zero: None,
-            cal_3v3: None,
-        }
+    /// Create a new, uncalibrated probe
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Set calibration values manually
@@ -960,7 +936,7 @@ mod tests {
         // (sum + 2) >> 2: 8192 → 2048, 1 → 0, 16380 → 4095, 4002 → 1001.
         assert_eq!(batch, vec![2048, 0, 4095, 1001]);
 
-        let mut x1 = FleaProbe::new(ProbeType::X1);
+        let mut x1 = FleaProbe::new();
         x1.set_calibration(2048.0, 1000.0);
         let volts: Vec<f64> = x1.voltages(&batch).unwrap().collect();
         assert!(volts[0].abs() < 1e-9, "0 V input read as {} V", volts[0]);
@@ -1034,7 +1010,7 @@ mod tests {
 
     #[test]
     fn voltages_maps_raw_to_volts() {
-        let mut probe = FleaProbe::new(ProbeType::X1);
+        let mut probe = FleaProbe::new();
         // 2048 → 0 V, 2048 + 1000 → 3.3 V.
         probe.set_calibration(2048.0, 1000.0);
 
@@ -1045,7 +1021,7 @@ mod tests {
 
     #[test]
     fn test_uncalibrated_probe_conversions_return_error() {
-        let probe = FleaProbe::new(ProbeType::X1);
+        let probe = FleaProbe::new();
         assert!(matches!(
             probe.voltage_to_raw(1.0),
             Err(CalibrationError::NoCalibrationPresent)
@@ -1070,7 +1046,7 @@ mod tests {
 
     #[test]
     fn test_calibrated_probe_converts_voltage() {
-        let mut probe = FleaProbe::new(ProbeType::X1);
+        let mut probe = FleaProbe::new();
         probe.set_calibration(2048.0, 1000.0);
         assert!(matches!(
             probe.voltage_to_raw(3.3),
