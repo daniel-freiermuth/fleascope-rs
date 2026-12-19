@@ -28,6 +28,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   two `Option<&str>` arguments for device name and port, which could be
   swapped without a compile error. `connect(None, Some(port))` becomes
   `connect(DeviceSelector::ByPort(port))`.
+- `AnalogTrigger::new` returns `Result<AnalogTrigger, CaptureConfigError>` and
+  rejects raw levels outside `0..=1023` with `VoltageOutOfRange`. A negative
+  level was sent as e.g. `-5 0`, which the firmware armed as a falling-edge
+  trigger at +5. The `level` field is now private; read it with
+  `AnalogTrigger::level()`.
 
 ### Changed
 - `stream` sends `stream 2333 4 16`. Firmware 4.0's plain `stream` would send

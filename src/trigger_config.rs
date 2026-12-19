@@ -209,22 +209,40 @@ impl AnalogTriggerBuilder {
         if !(0.0..=1023.0).contains(&raw_level) {
             return Err(CaptureConfigError::VoltageOutOfRange);
         }
-        Ok(AnalogTrigger::new(raw_level as i16, self.behavior))
+        AnalogTrigger::new(raw_level as i16, self.behavior)
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct AnalogTrigger {
-    pub level: i16,
+    level: i16,
     pub behavior: AnalogTriggerBehavior,
 }
 
 impl AnalogTrigger {
-    pub fn new(raw_value: i16, behavior: AnalogTriggerBehavior) -> Self {
-        Self {
+    /// Raw trigger level in 10-bit ADC counts. The firmware only accepts `0..=1023`.
+    pub const MAX_RAW_LEVEL: i16 = 1023;
+
+    /// Creates a trigger at a raw 10-bit ADC level.
+    ///
+    /// Returns `CaptureConfigError::VoltageOutOfRange` unless `raw_value` is in
+    /// `0..=MAX_RAW_LEVEL`: the firmware would read a leading `-` as the falling-edge flag.
+    pub fn new(
+        raw_value: i16,
+        behavior: AnalogTriggerBehavior,
+    ) -> Result<Self, CaptureConfigError> {
+        if !(0..=Self::MAX_RAW_LEVEL).contains(&raw_value) {
+            return Err(CaptureConfigError::VoltageOutOfRange);
+        }
+        Ok(Self {
             level: raw_value,
             behavior,
-        }
+        })
+    }
+
+    /// Raw trigger level in 10-bit ADC counts, always within `0..=MAX_RAW_LEVEL`.
+    pub fn level(&self) -> i16 {
+        self.level
     }
 
     pub fn start_capturing_when(volts: f64) -> AnalogTriggerBuilder {
@@ -288,5 +306,26 @@ mod tests {
             .level()
             .into_trigger(&probe);
         assert!(matches!(result, Err(CaptureConfigError::VoltageOutOfRange)));
+    }
+
+    #[test]
+    fn new_rejects_raw_levels_outside_firmware_range() {
+        // A negative level would be sent as "-5 0": the firmware reads the '-' as the
+        // falling-edge flag and arms at +5.
+        for raw in [-5, -1, 1024, i16::MAX, i16::MIN] {
+            assert!(
+                matches!(
+                    AnalogTrigger::new(raw, AnalogTriggerBehavior::Level),
+                    Err(CaptureConfigError::VoltageOutOfRange)
+                ),
+                "raw level {raw} accepted"
+            );
+        }
+
+        for (raw, expected) in [(0, "+0 0"), (1023, "+1023 0")] {
+            let trigger = AnalogTrigger::new(raw, AnalogTriggerBehavior::Rising).unwrap();
+            assert_eq!(trigger.level(), raw);
+            assert_eq!(trigger.into_trigger_fields().into_string(), expected);
+        }
     }
 }

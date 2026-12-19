@@ -58,10 +58,11 @@
 //! ```rust
 //! use fleascope_rs::{trigger_config::{AnalogTrigger, AnalogTriggerBehavior}};
 //!
-//! // Create analog trigger directly with raw ADC value
-//! let trigger = AnalogTrigger::new(500, AnalogTriggerBehavior::Rising);
+//! // Create analog trigger directly with a raw 10-bit ADC value (0..=1023)
+//! let trigger = AnalogTrigger::new(500, AnalogTriggerBehavior::Rising)?;
 //! let trigger_fields = trigger.into_trigger_fields();
 //! println!("Analog trigger: {}", trigger_fields.into_string());
+//! # Ok::<(), fleascope_rs::flea_scope::CaptureConfigError>(())
 //! ```
 //!
 //! ### Data Acquisition with Triggers
@@ -82,7 +83,7 @@
 //! let bit0_high = reading.bit(0).filter(|&high| high).count();
 //!
 //! // Read with analog trigger (using raw ADC value)
-//! let analog_trigger = AnalogTrigger::new(500, AnalogTriggerBehavior::Rising)
+//! let analog_trigger = AnalogTrigger::new(500, AnalogTriggerBehavior::Rising)?
 //!     .into_trigger_fields();
 //! let reading = scope.read_sync(
 //!     Duration::from_millis(10),
