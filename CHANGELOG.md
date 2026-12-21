@@ -18,6 +18,10 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   longer takes `read_calibrations`: probes start uncalibrated; restore a saved
   calibration with `FleaProbe::set_calibration` or measure one with
   `calibrate_0`/`calibrate_3v3`.
+- `IdleFleaScope::connect` returns `Result<IdleFleaScope, FleaConnectorError>`
+  instead of a `(scope, probe, probe)` tuple: the two probes were always
+  identical uncalibrated `FleaProbe::new()` values. Create the probes you need
+  with `FleaProbe::new()`.
 - `ProbeType` and `ProbeType::to_multiplier` are removed, and `FleaProbe::new`
   takes no argument (`FleaProbe` also implements `Default`). The multiplier
   only chose the flash calibration variables removed above; conversion uses

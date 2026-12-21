@@ -313,14 +313,10 @@ impl IdleFleaScope {
     const DIGITAL_STREAM_MAX_US_PER_SAMPLE: u32 = 139_808;
 
     /// Connect to the `FleaScope` device `selector` picks. Firmware 4 does not
-    /// store probe calibration, so the probes start uncalibrated; restore a
+    /// store probe calibration: create a [`FleaProbe`] per probe and restore a
     /// calibration the host kept with [`FleaProbe::set_calibration`] or measure one.
-    pub fn connect(
-        selector: DeviceSelector<'_>,
-    ) -> Result<(Self, FleaProbe, FleaProbe), FleaConnectorError> {
-        let serial = FleaConnector::connect(selector)?;
-        let scope = Self::new(serial)?;
-        Ok((scope, FleaProbe::new(), FleaProbe::new()))
+    pub fn connect(selector: DeviceSelector<'_>) -> Result<Self, FleaConnectorError> {
+        Self::new(FleaConnector::connect(selector)?)
     }
 
     /// Create a new `FleaScope` from an existing terminal connection.
