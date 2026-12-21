@@ -20,12 +20,13 @@
 //! ### Device Connection and Basic Usage
 //!
 //! ```rust,no_run
-//! use fleascope_rs::{DeviceSelector, IdleFleaScope, DigitalTrigger, Waveform};
+//! use fleascope_rs::{DeviceSelector, FleaProbe, IdleFleaScope, DigitalTrigger, Waveform};
 //! use std::time::Duration;
 //!
 //! // Connect to any available FleaScope device (firmware 4.x)
-//! let (mut scope, mut x1_probe, _x10_probe) = IdleFleaScope::connect(DeviceSelector::Default)?;
+//! let mut scope = IdleFleaScope::connect(DeviceSelector::Default)?;
 //! // The device stores no calibration: restore the one the host saved
+//! let mut x1_probe = FleaProbe::new();
 //! x1_probe.set_calibration(2048.0, 1000.0);
 //!
 //! // Set up signal generator
@@ -72,7 +73,7 @@
 //! use fleascope_rs::trigger_config::AnalogTriggerBehavior;
 //! use std::time::Duration;
 //!
-//! let (mut scope, x1_probe, x10_probe) = IdleFleaScope::connect(DeviceSelector::Default)?;
+//! let mut scope = IdleFleaScope::connect(DeviceSelector::Default)?;
 //!
 //! // Read with digital trigger
 //! let digital_trigger = DigitalTrigger::start_capturing_when()
