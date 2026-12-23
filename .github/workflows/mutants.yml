@@ -1,0 +1,67 @@
+name: Mutants
+
+# Mutation-tests the code a pull request changes: cargo-mutants mutates each
+# changed function (replacing return values, flipping operators, deleting `!`)
+# and fails the job when the test suite still passes against a mutant, i.e.
+# the changed behaviour is not pinned by a test. Only mutants on lines the PR
+# touches are tested; a whole-tree run is hundreds of build+test cycles.
+#
+# Reproduce locally (settings come from .cargo/mutants.toml):
+#   git diff origin/master...HEAD > pr.diff
+#   cargo mutants --in-diff pr.diff
+# The survivors are listed in mutants.out/missed.txt and timeouts in
+# mutants.out/timeout.txt.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Shards split the PR's mutants round-robin. A shard left without
+        # mutants finishes in seconds without building.
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The whole history, so the base branch is there to diff against.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Diff against the base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git diff "origin/$BASE_REF...HEAD" > "$RUNNER_TEMP/pr.diff"
+      # A diff cargo-mutants cannot apply to the tree fails here, before any
+      # build. Also shows which mutants this shard runs.
+      - name: List mutants
+        run: cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --shard ${{ matrix.shard }}/4 --sharding round-robin --list
+      # Any non-zero exit fails the job: 2 = a mutant survived, 3 = a mutant
+      # timed out, 4 = the unmutated tree fails its tests. Hitting the step
+      # timeout fails it too.
+      - name: Test mutants
+        timeout-minutes: 45
+        run: cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --shard ${{ matrix.shard }}/4 --sharding round-robin
+      - name: Upload mutants.out
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutants-out-shard-${{ matrix.shard }}
+          path: mutants.out
