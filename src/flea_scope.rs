@@ -1747,6 +1747,44 @@ mod tests {
     }
 
     #[test]
+    fn calibrate_0_keeps_previous_3v3_level_against_new_zero() {
+        // Restored calibration puts 3.3 V at raw 3048; the zero drifted to 2058.
+        let mut scope = calibration_scope(&[b"2058,0\r\n2058,0\r\n> "]);
+        let mut probe = FleaProbe::new();
+        probe.set_calibration(
+            Calibration::new(CalibrationLevels {
+                zero: 2048.0,
+                span_3v3: 1000.0,
+            })
+            .unwrap(),
+        );
+
+        probe.calibrate_0(&mut scope).unwrap();
+        assert_eq!(
+            probe.calibration().map(|c| c.levels()),
+            Some(CalibrationLevels {
+                zero: 2058.0,
+                span_3v3: 990.0
+            })
+        );
+    }
+
+    #[test]
+    fn read_stable_value_accepts_max_spread_and_rejects_more() {
+        let mut scope = calibration_scope(&[b"2048,0\r\n2062,0\r\n> ", b"2048,0\r\n2063,0\r\n> "]);
+        let probe = FleaProbe::new();
+
+        assert!(matches!(
+            probe.read_stable_value_for_calibration(&mut scope),
+            Ok(v) if (v - 2055.0).abs() < 1e-9
+        ));
+        assert!(matches!(
+            probe.read_stable_value_for_calibration(&mut scope),
+            Err(CalibrationError::UnstableSignal)
+        ));
+    }
+
+    #[test]
     fn calibrate_0_then_3v3_yields_calibration() {
         let mut scope = calibration_scope(&[b"2048,0\r\n2048,0\r\n> ", b"3048,0\r\n3048,0\r\n> "]);
         let mut probe = FleaProbe::new();
