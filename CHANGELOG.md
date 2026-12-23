@@ -37,6 +37,13 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
 - `IdleFleaScope::teardown` returns `Result<(), FleaTerminalError>` instead of
   `()`: a device that does not acknowledge `echo on` / `prompt on` within 5 s
   is reported instead of silently ignored.
+- `IdleFleaScope::set_waveform` returns `Result<(), WaveformConfigError>`
+  instead of `Result<(), FleaTerminalError>`. A frequency outside the
+  waveform's range is `WaveformConfigError::FrequencyOutOfRange` (see Fixed);
+  terminal failures, including `FleaTerminalError::UnexpectedResponse` when the
+  firmware replies, now arrive wrapped in `WaveformConfigError::SerialTerminal`.
+  Callers that propagated the error with `?` into `FleaTerminalError`,
+  `FleaConnectorError` or `CaptureConfigError` must convert or handle it.
 - `FleaConnector::connect` and `IdleFleaScope::connect` take a
   `DeviceSelector` (`Default`, `ByName`, `ByPort`, `ByNameOnPort`) instead of
   two `Option<&str>` arguments for device name and port, which could be
@@ -109,7 +116,7 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   had erased the parameter pages) and only then reported as `UpgradeFailed`.
 - `IdleFleaScope::set_waveform` rejects a frequency outside the waveform's
   range (square `10..=4_000_000` Hz, sine/triangle/ekg `2..=40_000` Hz) with
-  the new `FleaTerminalError::FrequencyOutOfRange` before sending it. The
+  the new `WaveformConfigError::FrequencyOutOfRange` before sending it. The
   firmware stopped the generator for such a frequency and printed nothing, so
   `Ok(())` was returned for a dead output. `0` still stops the generator.
 - `IdleFleaScope::set_hostname` rejects a name that is empty, longer than 31

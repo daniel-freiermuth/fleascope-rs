@@ -99,14 +99,6 @@ pub enum FleaTerminalError {
         response: Box<str>,
     },
 
-    #[error("{hz} Hz is outside the {waveform} wave range {min}..={max} Hz")]
-    FrequencyOutOfRange {
-        waveform: &'static str,
-        hz: i32,
-        min: i32,
-        max: i32,
-    },
-
     #[error(
         "Invalid hostname {0:?}: need 1 to 31 printable ASCII characters without leading or trailing spaces"
     )]
