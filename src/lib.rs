@@ -11,7 +11,7 @@
 //! - **Cross-platform device discovery**: Uses `serialport` for finding `FleaScope` devices
 //! - **Trigger configuration**: Digital and analog triggers with builder patterns
 //! - **Data acquisition**: Raw oscilloscope data reading with automatic time indexing
-//! - **Calibration management**: Read/write probe calibrations from/to device flash
+//! - **Calibration management**: Measure probe calibrations with [`FleaProbe::calibrate_0`]/[`FleaProbe::calibrate_3v3`] and restore host-saved ones with [`FleaProbe::set_calibration`] (the device stores none)
 //! - **Plain data output**: Captures arrive as a parsed [`ScopeReading`] of typed slices; no dataframe dependency
 //! - **Type safety**: Strong typing and error handling throughout
 //!
