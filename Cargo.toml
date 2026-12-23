@@ -14,7 +14,10 @@ name = "fleascope_rs"
 path = "src/lib.rs"
 
 [dependencies]
-serialport = "4.10.1"
+# Without the default `libudev` feature, serialport enumerates Linux ports by
+# reading /sys/class/tty (pure Rust), so building needs no libudev-dev or
+# pkg-config. It still fills the vid/pid/product the device filter reads.
+serialport = { version = "4.10.1", default-features = false }
 log = "0.4.29"
 tracing = "0.1"
 thiserror = "2.0.18"
