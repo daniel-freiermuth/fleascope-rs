@@ -53,6 +53,12 @@ pub enum FlashUpgradeError {
         "Image has a record after its end-of-file record (line index {index}); the device would flash a truncated image"
     )]
     RecordsAfterEof { index: usize },
+
+    /// The image has no end-of-file record. The device only commits at that
+    /// record, so it would wait for more records forever after `upgrade` had
+    /// erased the parameter pages; nothing was sent to the device.
+    #[error("Image has no end-of-file record; the device would never finish the upgrade")]
+    MissingEof,
 }
 
 #[derive(Debug)]
@@ -403,7 +409,9 @@ impl IdleFleaTerminal {
     /// Steps:
     /// 0. Refuses an image with anything but blank lines after its first
     ///    end-of-file record ([`FlashUpgradeError::RecordsAfterEof`]) without
-    ///    touching the device: it would flash a truncated image.
+    ///    touching the device: it would flash a truncated image. Likewise
+    ///    refuses an image without an end-of-file record
+    ///    ([`FlashUpgradeError::MissingEof`]): the device would never commit it.
     /// 1. Sends the `upgrade` command.
     /// 2. Waits for the device to prompt for HEX input.
     /// 3. Streams every record line to the device. If a write times out, the
@@ -423,12 +431,15 @@ impl IdleFleaTerminal {
 
         // 0. The device commits at the first end-of-file record and ignores
         //    the rest, so refuse an image with records after it before
-        //    `upgrade` erases the parameter pages.
-        if let Some(eof) = hex_lines.iter().position(|l| is_eof_record(l))
-            && let Some(after) = hex_lines
-                .iter()
-                .skip(eof + 1)
-                .position(|l| !l.trim_ascii().is_empty())
+        //    `upgrade` erases the parameter pages. Without one it never
+        //    commits and waits for more records forever.
+        let Some(eof) = hex_lines.iter().position(|l| is_eof_record(l)) else {
+            return Err(FlashUpgradeError::MissingEof);
+        };
+        if let Some(after) = hex_lines
+            .iter()
+            .skip(eof + 1)
+            .position(|l| !l.trim_ascii().is_empty())
         {
             return Err(FlashUpgradeError::RecordsAfterEof {
                 index: eof + 1 + after,
@@ -459,8 +470,9 @@ impl IdleFleaTerminal {
 
         // 3. Stream every HEX record. The device stops reading once it rejects
         //    a record or takes the end-of-file record, so a write then stalls
-        //    and times out; its verdict is already on the way. Only blank
-        //    lines can follow the end-of-file record (checked above).
+        //    and times out; its verdict is already on the way, since the image
+        //    has an end-of-file record and only blank lines after it (checked
+        //    above).
         let mut record = String::new();
         for (i, line) in hex_lines.iter().enumerate() {
             record.clear();
@@ -472,7 +484,6 @@ impl IdleFleaTerminal {
                     && let Ok((output, matched)) = self
                         .inner
                         .read_until_pattern(&[UPGRADE_DONE, UPGRADE_FAILED], UPGRADE_STALL_TIMEOUT)
-                    && (matched == 1 || hex_lines.iter().any(|l| is_eof_record(l)))
                 {
                     return upgrade_outcome(&output, matched);
                 }
@@ -1603,7 +1614,7 @@ pub(crate) mod tests {
         let mut device = FakeDevice::new(0, None, 0);
         device.max_read = 4;
         let mut idle = idle_fake_device(device);
-        match idle.flash_upgrade(&[":10000000DEADBEEF", ":BAD"], |_| {}) {
+        match idle.flash_upgrade(&[":10000000DEADBEEF", ":BAD", ":00000001FF"], |_| {}) {
             Err(FlashUpgradeError::UpgradeFailed(output)) => {
                 assert!(output.contains("upgrade failed"), "output: {output:?}");
             }
@@ -1789,5 +1800,22 @@ pub(crate) mod tests {
             other => panic!("expected RecordsAfterEof at index 2, got {other:?}"),
         }
         assert_eq!(progress, 0);
+    }
+
+    #[test]
+    fn flash_upgrade_rejects_image_without_eof_before_writing() {
+        // The device only commits at an end-of-file record, so an image
+        // without one would leave it in its HEX-input loop after `upgrade`
+        // erased the parameter pages. Every write to this device times out,
+        // so any write would surface as a Terminal error.
+        for records in [&[":10000000DEADBEEF", ":10001000CAFEBABE", ""][..], &[]] {
+            let mut idle = idle_fake_device(FakeDevice::new(0, Some(0), usize::MAX));
+            let mut progress = 0;
+            match idle.flash_upgrade(records, |_| progress += 1) {
+                Err(FlashUpgradeError::MissingEof) => {}
+                other => panic!("{records:?}: expected MissingEof, got {other:?}"),
+            }
+            assert_eq!(progress, 0);
+        }
     }
 }
