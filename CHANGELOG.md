@@ -26,6 +26,12 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   takes no argument (`FleaProbe` also implements `Default`). The multiplier
   only chose the flash calibration variables removed above; conversion uses
   the probe's own calibration, which already includes the x10 attenuation.
+- `ConnectionLostError` (returned by `BusyFleaTerminal::try_get_result` and
+  `ReadingFleaScope::try_get_result`) is now a `std::error::Error` with a
+  `cause: FleaTerminalError` field holding the read error that ended the
+  connection, instead of a unit struct. Match it as `ConnectionLostError { .. }`.
+  The library no longer logs a warning for non-unplug read errors; inspect
+  `cause` instead.
 - `CaptureConfigError::DigitalStreamUnsupported` is removed: every supported
   firmware has digital stream.
 - `IdleFleaScope::teardown` returns `Result<(), FleaTerminalError>` instead of
