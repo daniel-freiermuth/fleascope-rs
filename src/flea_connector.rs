@@ -290,30 +290,6 @@ impl FleaConnector {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_get_available_devices() {
-        // This test will depend on what devices are actually connected
-        let result = FleaConnector::get_available_devices_vec(None);
-
-        match result {
-            Ok(devices) => {
-                // If we find devices, make sure they have valid names and ports
-                for device in devices {
-                    assert!(!device.name.is_empty());
-                    assert!(!device.port.is_empty());
-                    // Port should be a valid path (Unix) or COM port (Windows)
-                    assert!(device.port.starts_with('/') || device.port.starts_with("COM"));
-                }
-            }
-            Err(FleaConnectorError::SerialPort(_)) => {
-                // Expected if serial port enumeration fails
-            }
-            Err(e) => {
-                panic!("Unexpected error: {:?}", e);
-            }
-        }
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn ports_are_ordered_by_sysfs_device_path_like_libudev() {
@@ -585,27 +561,139 @@ mod tests {
         ));
     }
 
+    /// The (name, port) of each device `devices_among` finds in `ports`
+    fn found(ports: Vec<serialport::SerialPortInfo>, name: Option<&str>) -> Vec<(String, String)> {
+        FleaConnector::devices_among(ports, name)
+            .map(|device| (device.name, device.port))
+            .collect()
+    }
+
+    fn pair(name: &str, port: &str) -> (String, String) {
+        (name.to_string(), port.to_string())
+    }
+
     #[test]
-    fn test_iterator_benefits() {
-        // Test that we can use iterator methods directly
-        let result = FleaConnector::get_available_devices(None);
+    fn devices_among_accepts_every_fleascope_vid_pid_pair() {
+        let ports = vec![
+            usb_port("/dev/ttyUSB0", 0x0403, 0xa660, "A"),
+            usb_port("/dev/ttyUSB1", 0x1b4f, 0xa660, "B"),
+            usb_port("/dev/ttyACM0", 0x1b4f, 0xe66e, "C"),
+            usb_port("/dev/ttyACM1", 0x04d8, 0xe66e, "D"),
+        ];
 
-        match result {
-            Ok(mut devices) => {
-                // Example: Take only the first device (lazy evaluation)
-                let _first_device = devices.next();
-                // This is more efficient than collecting all devices into a Vec first
+        assert_eq!(
+            found(ports, None),
+            vec![
+                pair("A", "/dev/ttyUSB0"),
+                pair("B", "/dev/ttyUSB1"),
+                pair("C", "/dev/ttyACM0"),
+                pair("D", "/dev/ttyACM1"),
+            ]
+        );
+    }
 
-                // Example: Count without allocating a Vec
-                let device_count = FleaConnector::get_available_devices(None)
-                    .map(|iter| iter.count())
-                    .unwrap_or(0);
+    #[test]
+    fn devices_among_rejects_other_usb_devices_including_mixed_vid_pid() {
+        // Each VID and PID is a FleaScope one, but not in a valid combination.
+        let ports = vec![
+            usb_port("/dev/ttyUSB0", 0x0403, 0x6001, "FT232R USB UART"),
+            usb_port("/dev/ttyUSB1", 0x0403, 0xe66e, "Flea-Scope"),
+            usb_port("/dev/ttyACM0", 0x04d8, 0xa660, "Flea-Scope"),
+            usb_port("/dev/ttyACM1", 0xa660, 0x0403, "Flea-Scope"),
+        ];
 
-                println!("Found {} FleaScope devices", device_count);
-            }
-            Err(_) => {
-                // Expected if no devices or enumeration fails
-            }
+        assert_eq!(found(ports, None), Vec::new());
+    }
+
+    #[test]
+    fn devices_among_skips_non_usb_ports() {
+        let ports = vec![
+            serialport::SerialPortInfo {
+                port_name: "/dev/ttyS0".to_string(),
+                port_type: serialport::SerialPortType::Unknown,
+            },
+            serialport::SerialPortInfo {
+                port_name: "/dev/rfcomm0".to_string(),
+                port_type: serialport::SerialPortType::BluetoothPort,
+            },
+            serialport::SerialPortInfo {
+                port_name: "/dev/ttyPCI0".to_string(),
+                port_type: serialport::SerialPortType::PciPort,
+            },
+            usb_port("/dev/ttyACM0", 0x04d8, 0xe66e, "Flea-Scope"),
+        ];
+
+        assert_eq!(found(ports, None), vec![pair("Flea-Scope", "/dev/ttyACM0")]);
+    }
+
+    #[test]
+    fn devices_among_skips_fleascope_without_product_string() {
+        let mut unnamed = usb_port("/dev/ttyACM0", 0x04d8, 0xe66e, "unused");
+        if let serialport::SerialPortType::UsbPort(usb_info) = &mut unnamed.port_type {
+            usb_info.product = None;
         }
+        let ports = vec![
+            unnamed,
+            usb_port("/dev/ttyACM1", 0x04d8, 0xe66e, "Flea-Scope"),
+        ];
+
+        assert_eq!(found(ports, None), vec![pair("Flea-Scope", "/dev/ttyACM1")]);
+    }
+
+    #[test]
+    fn devices_among_with_name_keeps_only_exact_matches_in_order() {
+        let ports = vec![
+            usb_port("/dev/ttyACM2", 0x04d8, 0xe66e, "bench"),
+            usb_port("/dev/ttyACM0", 0x04d8, 0xe66e, "Flea-Scope"),
+            usb_port("/dev/ttyACM3", 0x04d8, 0xe66e, "bench-2"),
+            usb_port("/dev/ttyACM1", 0x0403, 0xa660, "bench"),
+            usb_port("/dev/ttyUSB0", 0x0403, 0x6001, "bench"),
+        ];
+
+        assert_eq!(
+            found(ports.clone(), Some("bench")),
+            vec![pair("bench", "/dev/ttyACM2"), pair("bench", "/dev/ttyACM1")]
+        );
+        assert_eq!(found(ports, Some("Bench")), Vec::new());
+    }
+
+    #[test]
+    fn devices_among_preserves_port_order() {
+        // Order comes from enumeration (sysfs path order on Linux); the first
+        // device is the one `DeviceSelector::Default` connects to.
+        let ports = vec![
+            usb_port("/dev/ttyACM9", 0x04d8, 0xe66e, "z"),
+            usb_port("/dev/ttyACM1", 0x04d8, 0xe66e, "a"),
+            usb_port("/dev/ttyACM5", 0x04d8, 0xe66e, "m"),
+        ];
+
+        assert_eq!(
+            found(ports, None),
+            vec![
+                pair("z", "/dev/ttyACM9"),
+                pair("a", "/dev/ttyACM1"),
+                pair("m", "/dev/ttyACM5"),
+            ]
+        );
+        assert_eq!(
+            FleaConnector::find_device_port(
+                None,
+                vec![
+                    usb_port("/dev/ttyACM9", 0x04d8, 0xe66e, "z"),
+                    usb_port("/dev/ttyACM1", 0x04d8, 0xe66e, "a"),
+                ]
+            )
+            .unwrap(),
+            "/dev/ttyACM9"
+        );
+    }
+
+    #[test]
+    fn devices_among_empty_ports_finds_nothing() {
+        assert_eq!(found(Vec::new(), None), Vec::new());
+        assert!(matches!(
+            FleaConnector::find_device_port(None, Vec::new()),
+            Err(FleaConnectorError::DeviceNotFound { name }) if name == "FleaScope"
+        ));
     }
 }
