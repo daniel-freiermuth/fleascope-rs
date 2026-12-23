@@ -38,6 +38,24 @@ impl Waveform {
     }
 }
 
+/// Error from [`IdleFleaScope::set_waveform`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum WaveformConfigError {
+    /// `hz` is neither `0` nor within `waveform`'s `min..=max`. Nothing was
+    /// sent, so the previous waveform keeps running.
+    #[error("{hz} Hz is outside the {} wave range {min}..={max} Hz", waveform.as_str())]
+    FrequencyOutOfRange {
+        waveform: Waveform,
+        hz: i32,
+        min: i32,
+        max: i32,
+    },
+
+    #[error("Serial terminal error: {0}")]
+    SerialTerminal(#[from] FleaTerminalError),
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CaptureConfigError {
@@ -354,17 +372,18 @@ impl IdleFleaScope {
     /// `hz` must be `0` or within the waveform's range: `10..=4_000_000` for
     /// [`Waveform::Square`], `2..=40_000` for the others. `0` stops the
     /// generator. Any other `hz` returns
-    /// [`FleaTerminalError::FrequencyOutOfRange`] without contacting the
+    /// [`WaveformConfigError::FrequencyOutOfRange`] without contacting the
     /// device, so the previous waveform keeps running; the firmware would stop
     /// the generator without reporting an error.
     ///
-    /// Returns [`FleaTerminalError::UnexpectedResponse`] if the firmware prints
+    /// Returns [`WaveformConfigError::SerialTerminal`] with
+    /// [`FleaTerminalError::UnexpectedResponse`] if the firmware prints
     /// anything in reply.
-    pub fn set_waveform(&mut self, waveform: Waveform, hz: i32) -> Result<(), FleaTerminalError> {
+    pub fn set_waveform(&mut self, waveform: Waveform, hz: i32) -> Result<(), WaveformConfigError> {
         let range = waveform.frequency_range();
         if hz != 0 && !range.contains(&hz) {
-            return Err(FleaTerminalError::FrequencyOutOfRange {
-                waveform: waveform.as_str(),
+            return Err(WaveformConfigError::FrequencyOutOfRange {
+                waveform,
                 hz,
                 min: *range.start(),
                 max: *range.end(),
@@ -378,7 +397,8 @@ impl IdleFleaScope {
             return Err(FleaTerminalError::UnexpectedResponse {
                 command: command.into(),
                 response: reply.into(),
-            });
+            }
+            .into());
         }
         Ok(())
     }
@@ -1592,7 +1612,11 @@ mod tests {
             assert!(
                 matches!(
                     scope.set_waveform(Waveform::Square, hz),
-                    Err(FleaTerminalError::FrequencyOutOfRange { hz: h, .. }) if h == hz
+                    Err(WaveformConfigError::FrequencyOutOfRange {
+                        waveform: Waveform::Square,
+                        hz: h,
+                        ..
+                    }) if h == hz
                 ),
                 "{hz}"
             );
@@ -1617,7 +1641,8 @@ mod tests {
             assert!(
                 matches!(
                     scope.set_waveform(waveform, hz),
-                    Err(FleaTerminalError::FrequencyOutOfRange { hz: h, .. }) if h == hz
+                    Err(WaveformConfigError::FrequencyOutOfRange { waveform: w, hz: h, .. })
+                        if w == waveform && h == hz
                 ),
                 "{waveform:?} {hz}"
             );
