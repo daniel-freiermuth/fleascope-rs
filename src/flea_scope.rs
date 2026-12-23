@@ -80,8 +80,10 @@ pub enum CaptureConfigError {
     #[error("Invalid samples per packet {requested} (must be 1..={max} for this channel mask)")]
     InvalidSamplesPerPacket { requested: u32, max: u32 },
 
-    #[error("Invalid digital sample period {requested} µs (max {max} µs)")]
-    InvalidSamplePeriod { requested: u32, max: u32 },
+    /// The digital-stream sample period is not a whole number of
+    /// microseconds, or exceeds `max` (139 808 µs).
+    #[error("Invalid digital sample period {requested:?} (whole microseconds, max {max:?})")]
+    InvalidSamplePeriod { requested: Duration, max: Duration },
 
     #[error(
         "Invalid stream sample rate {0} Hz (must round to a period of 2..=65535 ticks of the 120 MHz bus clock, about 1.83 kHz to 60 MHz)"
@@ -329,7 +331,7 @@ impl IdleFleaScope {
     }
 
     /// Longest `digital_stream` sample period the firmware accepts.
-    const DIGITAL_STREAM_MAX_US_PER_SAMPLE: u32 = 139_808;
+    const DIGITAL_STREAM_MAX_SAMPLE_PERIOD: Duration = Duration::from_micros(139_808);
 
     /// Connect to the `FleaScope` device `selector` picks. Firmware 4 does not
     /// store probe calibration: create a [`FleaProbe`] per probe and restore a
@@ -550,25 +552,51 @@ impl IdleFleaScope {
     }
 
     /// Start a digital bit-banging stream.
-    /// `us_per_sample`: sample period, `0` for as fast as possible, at most
-    /// 139 808 µs.
+    /// `sample_period`: `Duration::ZERO` for as fast as possible, otherwise a
+    /// whole number of microseconds, at most 139 808 µs; anything else is
+    /// rejected with [`CaptureConfigError::InvalidSamplePeriod`].
     /// `n_samples_per_packet`: pre-agreed number of samples per packet; the
     /// firmware packs exactly this many samples into each flush with no inline
     /// header.  Use [`Self::compute_n_samples_per_packet`] to derive the value;
     /// it must be in `1..=504 / popcount(channel_mask)` so a packet fits the
     /// firmware's 63-byte buffer.
+    ///
+    /// The period is a [`Duration`] so it cannot be swapped with the sample
+    /// count:
+    ///
+    /// ```no_run
+    /// # use fleascope_rs::IdleFleaScope;
+    /// # use std::time::Duration;
+    /// # fn start(scope: IdleFleaScope) {
+    /// let period = Duration::from_micros(50);
+    /// let n = IdleFleaScope::compute_n_samples_per_packet(0x1, period);
+    /// let _ = scope.digital_stream(0x1, period, n);
+    /// # }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # use fleascope_rs::IdleFleaScope;
+    /// # use std::time::Duration;
+    /// # fn start(scope: IdleFleaScope) {
+    /// let period = Duration::from_micros(50);
+    /// let n = IdleFleaScope::compute_n_samples_per_packet(0x1, period);
+    /// let _ = scope.digital_stream(0x1, n, period);
+    /// # }
+    /// ```
     pub fn digital_stream(
         self,
         channel_mask: u16,
-        us_per_sample: u32,
+        sample_period: Duration,
         n_samples_per_packet: u32,
     ) -> Result<DigitalStreamingScope, (Self, CaptureConfigError)> {
-        if us_per_sample > Self::DIGITAL_STREAM_MAX_US_PER_SAMPLE {
+        if sample_period > Self::DIGITAL_STREAM_MAX_SAMPLE_PERIOD
+            || !sample_period.subsec_nanos().is_multiple_of(1_000)
+        {
             return Err((
                 self,
                 CaptureConfigError::InvalidSamplePeriod {
-                    requested: us_per_sample,
-                    max: Self::DIGITAL_STREAM_MAX_US_PER_SAMPLE,
+                    requested: sample_period,
+                    max: Self::DIGITAL_STREAM_MAX_SAMPLE_PERIOD,
                 },
             ));
         }
@@ -576,6 +604,7 @@ impl IdleFleaScope {
             Ok(packet_bytes) => packet_bytes,
             Err(e) => return Err((self, e)),
         };
+        let us_per_sample = sample_period.as_micros();
         let command =
             format!("digital_stream 0x{channel_mask:x} {us_per_sample} {n_samples_per_packet}");
         match self.serial.exec_async(&command) {
@@ -584,9 +613,7 @@ impl IdleFleaScope {
                 channel_mask,
                 n_samples_per_packet: n_samples_per_packet as usize,
                 packet_bytes,
-                packet_period: Duration::from_micros(
-                    u64::from(us_per_sample) * u64::from(n_samples_per_packet),
-                ),
+                packet_period: sample_period * n_samples_per_packet,
                 serial,
             }),
             Err((serial, e)) => Err((
@@ -620,16 +647,16 @@ impl IdleFleaScope {
     }
 
     /// Compute the packet sample count that balances throughput vs host latency.
-    /// - Free-run (`us_per_sample == 0`): fill a full 63-byte USB FS packet.
+    /// - Free-run (`sample_period` zero): fill a full 63-byte USB FS packet.
     /// - Configured rate: target ~50 ms per packet.
-    pub fn compute_n_samples_per_packet(channel_mask: u16, us_per_sample: u32) -> u32 {
+    pub fn compute_n_samples_per_packet(channel_mask: u16, sample_period: Duration) -> u32 {
         let n_channels = channel_mask.count_ones().max(1);
         let max_samples = Self::DIGITAL_PACKET_BITS / n_channels;
-        if us_per_sample == 0 {
+        if sample_period.is_zero() {
             return max_samples;
         }
-        let samples_50ms = (50_000 / us_per_sample).max(1);
-        samples_50ms.min(max_samples)
+        let samples_50ms = (Duration::from_millis(50).as_nanos() / sample_period.as_nanos()).max(1);
+        u32::try_from(samples_50ms).map_or(max_samples, |n| n.min(max_samples))
     }
 
     /// Set the hostname
@@ -1042,7 +1069,8 @@ mod tests {
 
     #[test]
     fn compute_n_samples_per_packet_stays_within_limits() {
-        let n = IdleFleaScope::compute_n_samples_per_packet;
+        let n =
+            |mask, us| IdleFleaScope::compute_n_samples_per_packet(mask, Duration::from_micros(us));
         // Free-run fills the packet.
         assert_eq!(n(0x1ff, 0), 56);
         assert_eq!(n(0x1, 0), 504);
@@ -1293,13 +1321,13 @@ mod tests {
         device.ver_reply = "4.0.0 (checksum 0x1a2b)";
         // Channel 0 high, then low; the empty burst is a second timed-out read.
         device.stream_bursts = VecDeque::from([&[0x01][..], &[][..], &[0x00][..]]);
-        let us_per_sample = IdleFleaScope::DIGITAL_STREAM_MAX_US_PER_SAMPLE;
-        let n = IdleFleaScope::compute_n_samples_per_packet(0x1, us_per_sample);
+        let period = IdleFleaScope::DIGITAL_STREAM_MAX_SAMPLE_PERIOD;
+        let n = IdleFleaScope::compute_n_samples_per_packet(0x1, period);
         assert_eq!(n, 1);
-        device.stream_command = Some(format!("digital_stream 0x1 {us_per_sample} {n}"));
+        device.stream_command = Some(format!("digital_stream 0x1 139808 {n}"));
         let mut stream = IdleFleaScope::new(idle_fake_device(device))
             .expect("4.0.0 accepted")
-            .digital_stream(0x1, us_per_sample, n)
+            .digital_stream(0x1, period, n)
             .map_err(|(_, e)| e)
             .expect("digital stream started");
 
@@ -1309,6 +1337,28 @@ mod tests {
             .read_packet()
             .expect_err("the stream stays silent past the next packet");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    /// The firmware takes whole microseconds: a sub-microsecond remainder or a
+    /// period above the maximum is rejected before anything is sent.
+    #[test]
+    fn digital_stream_rejects_periods_the_firmware_cannot_take() {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+        let mut device = FakeDevice::new(0, None, 0);
+        device.ver_reply = "4.0.0 (checksum 0x1a2b)";
+        let mut scope = IdleFleaScope::new(idle_fake_device(device)).expect("4.0.0 accepted");
+        let max = IdleFleaScope::DIGITAL_STREAM_MAX_SAMPLE_PERIOD;
+        for period in [Duration::from_nanos(1_500), max + Duration::from_micros(1)] {
+            let Err((returned, err)) = scope.digital_stream(0x1, period, 1) else {
+                panic!("{period:?} accepted");
+            };
+            assert!(
+                matches!(err, CaptureConfigError::InvalidSamplePeriod { requested, max: m }
+                    if requested == period && m == max),
+                "{period:?}: {err:?}"
+            );
+            scope = returned;
+        }
     }
 
     /// Four samples as the firmware prints them: `printf("%d,%x\n", adc, bits)`
