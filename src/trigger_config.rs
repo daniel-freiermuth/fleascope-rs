@@ -264,6 +264,7 @@ impl AnalogTrigger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Calibration, CalibrationLevels};
 
     #[test]
     fn set_bit_accepts_last_bit_and_rejects_out_of_range() {
@@ -282,7 +283,13 @@ mod tests {
     #[test]
     fn into_trigger_rejects_levels_below_zero_raw() {
         let mut probe = FleaProbe::new();
-        probe.set_calibration(2048.0, 1000.0);
+        probe.set_calibration(
+            Calibration::new(CalibrationLevels {
+                zero: 2048.0,
+                span_3v3: 1000.0,
+            })
+            .unwrap(),
+        );
 
         let err = AnalogTrigger::start_capturing_when(-10.0)
             .level()
@@ -300,7 +307,13 @@ mod tests {
     #[test]
     fn analog_trigger_rejects_nan_voltage() {
         let mut probe = FleaProbe::new();
-        probe.set_calibration(2048.0, 1000.0);
+        probe.set_calibration(
+            Calibration::new(CalibrationLevels {
+                zero: 2048.0,
+                span_3v3: 1000.0,
+            })
+            .unwrap(),
+        );
 
         let result = AnalogTrigger::start_capturing_when(f64::NAN)
             .level()

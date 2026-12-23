@@ -20,14 +20,20 @@
 //! ### Device Connection and Basic Usage
 //!
 //! ```rust,no_run
-//! use fleascope_rs::{DeviceSelector, FleaProbe, IdleFleaScope, DigitalTrigger, Waveform};
+//! use fleascope_rs::{
+//!     Calibration, CalibrationLevels, DeviceSelector, DigitalTrigger, FleaProbe, IdleFleaScope,
+//!     Waveform,
+//! };
 //! use std::time::Duration;
 //!
 //! // Connect to any available FleaScope device (firmware 4.x)
 //! let mut scope = IdleFleaScope::connect(DeviceSelector::Default)?;
 //! // The device stores no calibration: restore the one the host saved
 //! let mut x1_probe = FleaProbe::new();
-//! x1_probe.set_calibration(2048.0, 1000.0);
+//! x1_probe.set_calibration(Calibration::new(CalibrationLevels {
+//!     zero: 2048.0,
+//!     span_3v3: 1000.0,
+//! })?);
 //!
 //! // Set up signal generator
 //! scope.set_waveform(Waveform::Sine, 1000)?; // 1kHz sine wave
@@ -143,6 +149,7 @@ pub use serial_terminal::{
 pub use flea_connector::{DeviceSelector, FleaConnector, FleaConnectorError, FleaDevice};
 
 pub use flea_scope::{
-    DigitalStreamingScope, FleaProbe, IdleFleaScope, ParseError, ReadStatus, ReadingFleaScope,
-    ScopeReading, StreamConfig, StreamingScope, Waveform, WaveformConfigError,
+    Calibration, CalibrationLevels, DigitalStreamingScope, FleaProbe, IdleFleaScope, ParseError,
+    ReadStatus, ReadingFleaScope, ScopeReading, StreamConfig, StreamingScope, Waveform,
+    WaveformConfigError,
 };

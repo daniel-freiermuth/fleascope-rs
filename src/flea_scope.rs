@@ -112,6 +112,20 @@ pub enum CalibrationError {
     #[error("Signal to unstable")]
     UnstableSignal,
 
+    /// The 0 V level is NaN or infinite.
+    #[error("Calibration zero level {zero} is not finite")]
+    NonFiniteZero { zero: f64 },
+
+    /// The 0 V → 3.3 V span is not finite or not more than
+    /// [`Calibration::MIN_SPAN_3V3`] ADC counts, e.g. because the probe was
+    /// still on ground during [`FleaProbe::calibrate_3v3`] (span ≈ 0) or the
+    /// signals were swapped (span < 0).
+    #[error(
+        "Calibration span {span_3v3} (0 V at {zero}) is not a finite span above {} ADC counts",
+        Calibration::MIN_SPAN_3V3
+    )]
+    DegenerateSpan { zero: f64, span_3v3: f64 },
+
     #[error("Failure while processing calibration data")]
     CalibrationDataError(#[from] ParseError),
 
@@ -908,10 +922,77 @@ impl DigitalStreamingScope {
     }
 }
 
+/// Spread in ADC counts within which a calibration capture counts as stable.
+const STABLE_SIGNAL_MAX_SPREAD: f64 = 14.0;
+
+/// Unvalidated calibration levels, named so the two `f64`s cannot be swapped;
+/// validate them into a [`Calibration`] with [`Calibration::new`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalibrationLevels {
+    /// ADC reading at 0 V.
+    pub zero: f64,
+    /// Rise in ADC counts from 0 V to 3.3 V.
+    pub span_3v3: f64,
+}
+
+/// A validated probe calibration that converts ADC counts to volts: the ADC
+/// reading at 0 V and the rise in counts from 0 V to 3.3 V.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Calibration {
+    zero: f64,
+    span_3v3: f64,
+}
+
+impl Calibration {
+    /// Smallest accepted 0 V → 3.3 V span in ADC counts: the noise a single
+    /// stable calibration reading may have, so a smaller span is no step at all.
+    pub const MIN_SPAN_3V3: f64 = STABLE_SIGNAL_MAX_SPREAD;
+
+    /// Validate `levels` into a calibration.
+    ///
+    /// Rejects a non-finite `zero` with [`CalibrationError::NonFiniteZero`] and
+    /// a non-finite span or one not above [`Self::MIN_SPAN_3V3`] with
+    /// [`CalibrationError::DegenerateSpan`].
+    pub fn new(levels: CalibrationLevels) -> Result<Self, CalibrationError> {
+        let CalibrationLevels { zero, span_3v3 } = levels;
+        if !zero.is_finite() {
+            return Err(CalibrationError::NonFiniteZero { zero });
+        }
+        if !span_3v3.is_finite() || span_3v3 <= Self::MIN_SPAN_3V3 {
+            return Err(CalibrationError::DegenerateSpan { zero, span_3v3 });
+        }
+        Ok(Self { zero, span_3v3 })
+    }
+
+    /// The validated levels, e.g. for the host to save and later restore.
+    pub fn levels(&self) -> CalibrationLevels {
+        CalibrationLevels {
+            zero: self.zero,
+            span_3v3: self.span_3v3,
+        }
+    }
+
+    fn to_voltage(self, raw_value: f64) -> f64 {
+        (raw_value - self.zero) / self.span_3v3 * 3.3
+    }
+
+    fn to_raw(self, voltage: f64) -> f64 {
+        (voltage / 3.3).mul_add(self.span_3v3, self.zero)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+enum ProbeCalibration {
+    #[default]
+    Uncalibrated,
+    /// [`FleaProbe::calibrate_0`] ran, [`FleaProbe::calibrate_3v3`] has not.
+    ZeroOnly(f64),
+    Calibrated(Calibration),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FleaProbe {
-    cal_zero: Option<f64>, // value for 0V
-    cal_3v3: Option<f64>,  // value-diff 0V - 3.3V
+    calibration: ProbeCalibration,
 }
 
 impl FleaProbe {
@@ -920,10 +1001,9 @@ impl FleaProbe {
         Self::default()
     }
 
-    /// Set calibration values manually
-    pub fn set_calibration(&mut self, offset_0: f64, offset_3v3: f64) {
-        self.cal_zero = Some(offset_0);
-        self.cal_3v3 = Some(offset_3v3);
+    /// Restore a calibration, e.g. one the host saved from [`Self::calibration`].
+    pub fn set_calibration(&mut self, calibration: Calibration) {
+        self.calibration = ProbeCalibration::Calibrated(calibration);
     }
 
     /// Calibrated BNC voltages for `raw` ADC counts, e.g. [`ScopeReading::raw_bnc`]
@@ -932,10 +1012,10 @@ impl FleaProbe {
         &self,
         raw: &'a [u16],
     ) -> Result<impl ExactSizeIterator<Item = f64> + 'a, CalibrationError> {
-        let (cal_zero, cal_3v3) = self.require_calibration()?;
+        let calibration = self.require_calibration()?;
         Ok(raw
             .iter()
-            .map(move |&r| Self::to_voltage(f64::from(r), cal_zero, cal_3v3)))
+            .map(move |&r| calibration.to_voltage(f64::from(r))))
     }
 
     /// Read a stable value for calibration purposes
@@ -972,7 +1052,7 @@ impl FleaProbe {
             .max()
             .map_or(f64::NEG_INFINITY, |&v| f64::from(v));
 
-        if max_val - min_val > 14.0 {
+        if max_val - min_val > STABLE_SIGNAL_MAX_SPREAD {
             return Err(CalibrationError::UnstableSignal);
         }
 
@@ -982,61 +1062,73 @@ impl FleaProbe {
 
     /// Convert raw ADC value to voltage
     pub fn raw_to_voltage(&self, raw_value: f64) -> Result<f64, CalibrationError> {
-        let (cal_zero, cal_3v3) = self.require_calibration()?;
-        Ok(Self::to_voltage(raw_value, cal_zero, cal_3v3))
+        Ok(self.require_calibration()?.to_voltage(raw_value))
     }
 
-    fn to_voltage(raw_value: f64, cal_zero: f64, cal_3v3: f64) -> f64 {
-        (raw_value - cal_zero) / cal_3v3 * 3.3
-    }
-
-    fn require_calibration(&self) -> Result<(f64, f64), CalibrationError> {
-        Ok((
-            self.cal_zero
-                .ok_or(CalibrationError::NoCalibrationPresent)?,
-            self.cal_3v3.ok_or(CalibrationError::NoCalibrationPresent)?,
-        ))
+    fn require_calibration(&self) -> Result<Calibration, CalibrationError> {
+        self.calibration()
+            .ok_or(CalibrationError::NoCalibrationPresent)
     }
 
     /// Convert voltage to raw ADC value
     pub fn voltage_to_raw(&self, voltage: f64) -> Result<f64, CalibrationError> {
-        let cal_zero = self
-            .cal_zero
-            .ok_or(CalibrationError::NoCalibrationPresent)?;
-        let cal_3v3 = self.cal_3v3.ok_or(CalibrationError::NoCalibrationPresent)?;
-
-        Ok((voltage / 3.3).mul_add(cal_3v3, cal_zero))
+        Ok(self.require_calibration()?.to_raw(voltage))
     }
 
-    /// Calibrate for 0V
+    /// Measure the 0 V level with the probe on ground and return it.
+    ///
+    /// A complete calibration keeps its 3.3 V level. If that level is not
+    /// above the new zero by more than [`Calibration::MIN_SPAN_3V3`], it is
+    /// dropped: the probe keeps only the new zero and is uncalibrated until
+    /// [`Self::calibrate_3v3`] measures 3.3 V again.
     pub fn calibrate_0(&mut self, scope: &mut IdleFleaScope) -> Result<f64, CalibrationError> {
-        // Try to preserve existing 3.3V calibration if available
-        let raw_value_3v3 = self.voltage_to_raw(3.3).ok();
-
         let cal_zero = self.read_stable_value_for_calibration(scope)?;
-        self.cal_zero = Some(cal_zero);
-
-        if let Some(raw_3v3) = raw_value_3v3 {
-            self.cal_3v3 = Some(raw_3v3 - cal_zero);
-        }
-
+        let kept_3v3 = match self.calibration {
+            ProbeCalibration::Calibrated(previous) => Calibration::new(CalibrationLevels {
+                zero: cal_zero,
+                span_3v3: previous.to_raw(3.3) - cal_zero,
+            })
+            .ok(),
+            ProbeCalibration::Uncalibrated | ProbeCalibration::ZeroOnly(_) => None,
+        };
+        self.calibration = kept_3v3.map_or(
+            ProbeCalibration::ZeroOnly(cal_zero),
+            ProbeCalibration::Calibrated,
+        );
         Ok(cal_zero)
     }
 
-    /// Calibrate for 3.3V
-    pub fn calibrate_3v3(&mut self, scope: &mut IdleFleaScope) -> Result<f64, CalibrationError> {
-        let cal_zero = self.cal_zero.ok_or(CalibrationError::NoZeroCalibrarion)?;
+    /// Measure the 3.3 V level with the probe on 3.3 V, after [`Self::calibrate_0`].
+    ///
+    /// Returns [`CalibrationError::DegenerateSpan`] and leaves the probe
+    /// unchanged if the level is not above the 0 V level by more than
+    /// [`Calibration::MIN_SPAN_3V3`], e.g. because the probe is still on ground.
+    pub fn calibrate_3v3(
+        &mut self,
+        scope: &mut IdleFleaScope,
+    ) -> Result<Calibration, CalibrationError> {
+        let cal_zero = match self.calibration {
+            ProbeCalibration::Uncalibrated => return Err(CalibrationError::NoZeroCalibrarion),
+            ProbeCalibration::ZeroOnly(zero) => zero,
+            ProbeCalibration::Calibrated(calibration) => calibration.zero,
+        };
 
         let raw_3v3 = self.read_stable_value_for_calibration(scope)?;
-        let cal_3v3 = raw_3v3 - cal_zero;
-        self.cal_3v3 = Some(cal_3v3);
+        let calibration = Calibration::new(CalibrationLevels {
+            zero: cal_zero,
+            span_3v3: raw_3v3 - cal_zero,
+        })?;
+        self.calibration = ProbeCalibration::Calibrated(calibration);
 
-        Ok(cal_3v3)
+        Ok(calibration)
     }
 
-    /// Get calibration values
-    pub fn calibration(&self) -> (Option<f64>, Option<f64>) {
-        (self.cal_zero, self.cal_3v3)
+    /// The complete calibration, or `None` before both 0 V and 3.3 V are known.
+    pub fn calibration(&self) -> Option<Calibration> {
+        match self.calibration {
+            ProbeCalibration::Calibrated(calibration) => Some(calibration),
+            ProbeCalibration::Uncalibrated | ProbeCalibration::ZeroOnly(_) => None,
+        }
     }
 }
 
@@ -1503,7 +1595,13 @@ mod tests {
     fn voltages_maps_raw_to_volts() {
         let mut probe = FleaProbe::new();
         // 2048 → 0 V, 2048 + 1000 → 3.3 V.
-        probe.set_calibration(2048.0, 1000.0);
+        probe.set_calibration(
+            Calibration::new(CalibrationLevels {
+                zero: 2048.0,
+                span_3v3: 1000.0,
+            })
+            .unwrap(),
+        );
 
         let volts: Vec<f64> = probe.voltages(reading().raw_bnc()).unwrap().collect();
 
@@ -1538,11 +1636,138 @@ mod tests {
     #[test]
     fn test_calibrated_probe_converts_voltage() {
         let mut probe = FleaProbe::new();
-        probe.set_calibration(2048.0, 1000.0);
+        probe.set_calibration(
+            Calibration::new(CalibrationLevels {
+                zero: 2048.0,
+                span_3v3: 1000.0,
+            })
+            .unwrap(),
+        );
         assert!(matches!(
             probe.voltage_to_raw(3.3),
             Ok(raw) if (raw - 3048.0).abs() < 1e-9
         ));
+        assert!(matches!(probe.raw_to_voltage(2048.0), Ok(v) if v.abs() < 1e-12));
+    }
+
+    #[test]
+    fn calibration_rejects_degenerate_span_and_non_finite_zero() {
+        for span_3v3 in [
+            0.0,
+            -1000.0,
+            Calibration::MIN_SPAN_3V3,
+            f64::NAN,
+            f64::INFINITY,
+        ] {
+            assert!(
+                matches!(
+                    Calibration::new(CalibrationLevels {
+                        zero: 2048.0,
+                        span_3v3
+                    }),
+                    Err(CalibrationError::DegenerateSpan { .. })
+                ),
+                "span {span_3v3} accepted"
+            );
+        }
+        assert!(matches!(
+            Calibration::new(CalibrationLevels {
+                zero: f64::NAN,
+                span_3v3: 1000.0
+            }),
+            Err(CalibrationError::NonFiniteZero { .. })
+        ));
+    }
+
+    /// A scope whose successive auto-trigger calibration captures reply `captures`.
+    fn calibration_scope(captures: &[&'static [u8]]) -> IdleFleaScope {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+
+        let trigger = DigitalTrigger::start_capturing_when()
+            .is_matching()
+            .into_trigger_fields();
+        let (_, command) =
+            IdleFleaScope::prepare_read_command(Duration::from_millis(20), trigger, None).unwrap();
+        let mut device = FakeDevice::new(0, None, 0);
+        device.stream_command = Some(command);
+        device.stream_bursts = captures.iter().copied().collect();
+        IdleFleaScope {
+            serial: idle_fake_device(device),
+            hostname: "smoke".into(),
+        }
+    }
+
+    #[test]
+    fn calibrate_3v3_rejects_probe_still_on_ground() {
+        let ground: &[u8] = b"2048,0\r\n2048,0\r\n2049,0\r\n> ";
+        let mut scope = calibration_scope(&[ground, ground]);
+        let mut probe = FleaProbe::new();
+
+        probe.calibrate_0(&mut scope).unwrap();
+        assert!(matches!(
+            probe.calibrate_3v3(&mut scope),
+            Err(CalibrationError::DegenerateSpan { .. })
+        ));
+        assert_eq!(probe.calibration(), None);
+        assert!(matches!(
+            probe.raw_to_voltage(2048.0),
+            Err(CalibrationError::NoCalibrationPresent)
+        ));
+    }
+
+    #[test]
+    fn calibrate_0_drops_stale_3v3_level_that_is_degenerate_against_new_zero() {
+        // Restored calibration puts 3.3 V at raw 2100, but the device's real
+        // 0 V is 2110 and 3.3 V is 2210.
+        let mut scope = calibration_scope(&[b"2110,0\r\n2110,0\r\n> ", b"2210,0\r\n2210,0\r\n> "]);
+        let mut probe = FleaProbe::new();
+        probe.set_calibration(
+            Calibration::new(CalibrationLevels {
+                zero: 2000.0,
+                span_3v3: 100.0,
+            })
+            .unwrap(),
+        );
+
+        assert!(matches!(probe.calibrate_0(&mut scope), Ok(z) if (z - 2110.0).abs() < 1e-9));
+        assert_eq!(probe.calibration(), None);
+        assert!(matches!(
+            probe.raw_to_voltage(2110.0),
+            Err(CalibrationError::NoCalibrationPresent)
+        ));
+
+        let calibration = probe.calibrate_3v3(&mut scope).unwrap();
+        assert_eq!(
+            calibration.levels(),
+            CalibrationLevels {
+                zero: 2110.0,
+                span_3v3: 100.0
+            }
+        );
+    }
+
+    #[test]
+    fn calibrate_0_then_3v3_yields_calibration() {
+        let mut scope = calibration_scope(&[b"2048,0\r\n2048,0\r\n> ", b"3048,0\r\n3048,0\r\n> "]);
+        let mut probe = FleaProbe::new();
+
+        probe.calibrate_0(&mut scope).unwrap();
+        let calibration = probe.calibrate_3v3(&mut scope).unwrap();
+
+        assert_eq!(
+            calibration,
+            Calibration::new(CalibrationLevels {
+                zero: 2048.0,
+                span_3v3: 1000.0,
+            })
+            .unwrap()
+        );
+        assert_eq!(probe.calibration(), Some(calibration));
+        assert_eq!(
+            Calibration::new(calibration.levels()).unwrap(),
+            calibration,
+            "saved levels restore the same calibration"
+        );
     }
 
     #[test]

@@ -14,13 +14,16 @@ Fast Rust library for FleaScope oscilloscope devices. High-performance data acqu
 Requires FleaScope firmware 4.x. Connect and read data in just a few lines:
 
 ```rust
-use fleascope_rs::{DeviceSelector, FleaProbe, IdleFleaScope, DigitalTrigger};
+use fleascope_rs::{
+    Calibration, CalibrationLevels, DeviceSelector, FleaProbe, IdleFleaScope, DigitalTrigger,
+};
 use std::time::Duration;
 
 // Connect and acquire data
 let mut scope = IdleFleaScope::connect(DeviceSelector::Default)?;
 let mut x1 = FleaProbe::new();
-x1.set_calibration(2048.0, 1000.0); // zero / 3.3 V offsets the host stored
+// 0 V level / 0 V → 3.3 V span the host stored
+x1.set_calibration(Calibration::new(CalibrationLevels { zero: 2048.0, span_3v3: 1000.0 })?);
 let trigger_config = DigitalTrigger::start_capturing_when()
                         .is_matching()
                         .into_trigger_fields();
@@ -75,10 +78,11 @@ let mut scope = IdleFleaScope::connect(DeviceSelector::Default)?;
 let mut x1 = FleaProbe::new();
 
 // Connect probe to ground, then 3.3V
-let zero_value = x1.calibrate_0(&mut scope)?;
-let full_scale = x1.calibrate_3v3(&mut scope)?;
-// Persist (zero_value, full_scale) yourself; restore later with
-x1.set_calibration(zero_value, full_scale);
+x1.calibrate_0(&mut scope)?;
+// Fails with CalibrationError::DegenerateSpan if the probe is still on ground
+let calibration = x1.calibrate_3v3(&mut scope)?;
+// Persist calibration.levels() (zero, span_3v3) yourself; restore later with
+x1.set_calibration(Calibration::new(saved_levels)?);
 ```
 
 ## API Overview
