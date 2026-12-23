@@ -101,6 +101,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   next command gets the device out of upgrade mode instead of timing out
   forever: the resync now sends `prompt on` after CTRL-C instead of an empty
   line, which the upgrade loop ignored.
+- `StreamingScope::read` no longer drops the bytes a read received before it
+  failed, e.g. with `TimedOut` when the stream paused longer than the port's
+  70 ms read timeout. Those bytes were lost, and after an odd number of them
+  every later sample was decoded from the halves of two neighbouring samples.
+  The next `read` now continues with them.
 
 ## [1.1.0] — 2026-11-23
 
