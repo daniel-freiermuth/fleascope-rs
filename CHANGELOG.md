@@ -98,6 +98,12 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   the new `FleaTerminalError::FrequencyOutOfRange` before sending it. The
   firmware stopped the generator for such a frequency and printed nothing, so
   `Ok(())` was returned for a dead output. `0` still stops the generator.
+- `IdleFleaScope::set_hostname` rejects a name that is empty, longer than 31
+  bytes, not printable ASCII, or starts or ends with a space with the new
+  `FleaTerminalError::InvalidHostname` before sending it. The firmware kept
+  only the first 31 bytes (so `DeviceSelector::ByName` with the full name no
+  longer found the device), ignored an empty name, and ran the text after a
+  line break as a second command, all while `Ok(())` was returned.
 - `FleaConnector::connect(DeviceSelector::Default)` (and so
   `IdleFleaScope::connect(DeviceSelector::Default)`, formerly
   `connect(None, None)`) connects to any FleaScope. It only
