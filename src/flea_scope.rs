@@ -499,6 +499,7 @@ impl IdleFleaScope {
             Ok(serial) => Ok(StreamingScope {
                 hostname: self.hostname,
                 serial,
+                received: Vec::new(),
             }),
             Err((serial, e)) => Err((
                 Self {
@@ -610,6 +611,8 @@ impl IdleFleaScope {
 pub struct StreamingScope {
     hostname: String,
     serial: BusyFleaTerminal,
+    /// Bytes received but not yet returned: what a failed [`Self::read`] got.
+    received: Vec<u8>,
 }
 
 impl StreamingScope {
@@ -621,11 +624,24 @@ impl StreamingScope {
         })
     }
 
+    /// Read `n` samples. A failed read, e.g. `TimedOut` when the stream
+    /// pauses longer than the port's read timeout, loses nothing: the next
+    /// call continues with the bytes it received.
     pub fn read(&mut self, n: usize) -> Result<Vec<u16>, std::io::Error> {
         profiling::scope!("StreamingScope::read");
-        let mut buffer = vec![0u8; n * 2];
-        self.serial.read_exact(&mut buffer)?;
-        Ok(Self::decode_samples(&buffer))
+        let len = n * 2;
+        let missing = len.saturating_sub(self.received.len());
+        self.received.reserve(missing);
+        // Unlike `read_exact`, `read_to_end` keeps the bytes it read before an
+        // error, so the next call does not start in the middle of a sample.
+        self.serial
+            .by_ref()
+            .take(missing as u64)
+            .read_to_end(&mut self.received)?;
+        if self.received.len() < len {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(Self::decode_samples(self.received.drain(..len).as_slice()))
     }
 
     /// [`IdleFleaScope::STREAM_COMMAND`] makes the firmware send the sum of 4
@@ -936,6 +952,33 @@ mod tests {
         x1.set_calibration(2048.0, 1000.0);
         let volts: Vec<f64> = x1.voltages(&batch).unwrap().collect();
         assert!(volts[0].abs() < 1e-9, "0 V input read as {} V", volts[0]);
+    }
+
+    /// A stream pause longer than the port's 70ms read timeout fails the read
+    /// that hits it. The bytes that read already received must not be lost:
+    /// the next read continues with them, so samples stay whole.
+    #[test]
+    fn stream_read_keeps_received_bytes_across_a_read_timeout() {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+        use std::collections::VecDeque;
+        let mut device = FakeDevice::new(0, None, 0);
+        device.ver_reply = "4.0.0 (checksum 0x1a2b)";
+        // Means 100, 200, 300, 400, i.e. wire words 0x0640, 0x0c80, 0x12c0,
+        // 0x1900; the device pauses after the first byte of the second word.
+        device.stream_bursts =
+            VecDeque::from([&[0x40, 0x06, 0x80][..], &[0x0c, 0xc0, 0x12, 0x00, 0x19][..]]);
+        let mut stream = IdleFleaScope::new(idle_fake_device(device))
+            .expect("4.0.0 accepted")
+            .stream()
+            .map_err(|(_, e)| e)
+            .expect("stream started");
+
+        let err = stream.read(4).expect_err("the pause times the read out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        // Fewer samples than the failed read asked for are served from the
+        // bytes it received; the rest picks up after them.
+        assert_eq!(stream.read(1).expect("stream resumed"), [100]);
+        assert_eq!(stream.read(3).expect("stream resumed"), [200, 300, 400]);
     }
 
     /// Four samples as the firmware prints them: `printf("%d,%x\n", adc, bits)`
