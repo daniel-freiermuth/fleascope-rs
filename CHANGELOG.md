@@ -18,6 +18,17 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   longer takes `read_calibrations`: probes start uncalibrated; restore a saved
   calibration with `FleaProbe::set_calibration` or measure one with
   `calibrate_0`/`calibrate_3v3`.
+- **Probe calibration is validated.** `FleaProbe::set_calibration` takes a
+  `Calibration` validated from named fields with
+  `Calibration::new(CalibrationLevels { zero, span_3v3 })` instead of two
+  positional `f64`s that could be swapped, and `calibrate_3v3` and
+  `calibration()` return it (`Calibration::levels()` gives the fields back to
+  save). A non-finite zero
+  (`CalibrationError::NonFiniteZero`) or a 0 V → 3.3 V span that is not finite
+  and above `Calibration::MIN_SPAN_3V3` ADC counts
+  (`CalibrationError::DegenerateSpan`) is refused instead of making
+  `voltages`/`raw_to_voltage` return ±inf, NaN or inverted volts, e.g. when
+  `calibrate_3v3` runs with the probe still on ground.
 - `IdleFleaScope::connect` returns `Result<IdleFleaScope, FleaConnectorError>`
   instead of a `(scope, probe, probe)` tuple: the two probes were always
   identical uncalibrated `FleaProbe::new()` values. Create the probes you need
