@@ -1339,6 +1339,22 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
 
+    /// `read_packet` waits for a packet as long as the firmware takes to fill
+    /// it: one sample period per sample in the packet.
+    #[test]
+    fn digital_stream_packet_period_spans_every_sample_in_the_packet() {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+        let mut device = FakeDevice::new(0, None, 0);
+        device.ver_reply = "4.0.0 (checksum 0x1a2b)";
+        device.stream_command = Some("digital_stream 0x1 1000 50".into());
+        let stream = IdleFleaScope::new(idle_fake_device(device))
+            .expect("4.0.0 accepted")
+            .digital_stream(0x1, Duration::from_millis(1), 50)
+            .map_err(|(_, e)| e)
+            .expect("digital stream started");
+        assert_eq!(stream.packet_period, Duration::from_millis(50));
+    }
+
     /// The firmware takes whole microseconds: a sub-microsecond remainder or a
     /// period above the maximum is rejected before anything is sent.
     #[test]
