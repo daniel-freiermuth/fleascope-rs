@@ -608,7 +608,24 @@ impl IdleFleaScope {
     }
 
     /// Set the hostname
+    ///
+    /// The device reports the hostname as its USB product name, which
+    /// [`DeviceSelector::ByName`] matches exactly. `hostname` must therefore
+    /// be 1 to 31 printable ASCII characters without leading or trailing
+    /// spaces; anything else returns
+    /// [`FleaTerminalError::InvalidHostname`] without contacting the device.
+    /// The firmware would keep only the first 31 bytes, print the current
+    /// name instead of setting an empty one, mangle non-ASCII bytes in the
+    /// USB product name, and run the text after a line break as a command.
     pub fn set_hostname(&mut self, hostname: &str) -> Result<(), FleaTerminalError> {
+        if hostname.is_empty()
+            || hostname.len() > 31
+            || hostname.starts_with(' ')
+            || hostname.ends_with(' ')
+            || !hostname.bytes().all(|b| (b' '..=b'~').contains(&b))
+        {
+            return Err(FleaTerminalError::InvalidHostname(hostname.into()));
+        }
         self.serial
             .exec_sync(&format!("hostname {hostname}"), Some(COMMAND_TIMEOUT))?;
         self.hostname = hostname.to_string();
@@ -1555,6 +1572,41 @@ mod tests {
                 "{waveform:?} {hz}"
             );
         }
+    }
+
+    #[test]
+    fn set_hostname_rejects_names_the_device_would_not_report() {
+        // fleascope-fw src/app/commands.c: `hostname` with no (or only
+        // blank) argument prints the name instead of setting it;
+        // src/platform/params.c params_set_name() keeps only 31 bytes; the
+        // USB product string (src/platform/usb.c) is one byte per UTF-16
+        // unit; and exec_sync() sends a '\n' in the name as a second command.
+        let mut scope = connect_with_version("4.0.0 (checksum 0x1a2b)").expect("4.0.0 accepted");
+        for name in [
+            String::new(),
+            "   ".into(),
+            "x".repeat(32),
+            "lab\nreset".into(),
+            "lab\r".into(),
+            "Flöh".into(),
+            " lab".into(),
+            "lab ".into(),
+        ] {
+            assert!(
+                matches!(
+                    scope.set_hostname(&name),
+                    Err(FleaTerminalError::InvalidHostname(n)) if *n == *name
+                ),
+                "{name:?}"
+            );
+            assert_eq!(scope.hostname, "smoke", "{name:?}");
+        }
+        let longest = "x".repeat(31);
+        scope.set_hostname(&longest).expect("31 bytes accepted");
+        assert_eq!(scope.hostname, longest);
+        scope
+            .set_hostname("lab scope_1")
+            .expect("printable ASCII accepted");
     }
 
     #[test]

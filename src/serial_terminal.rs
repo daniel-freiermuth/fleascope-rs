@@ -97,6 +97,11 @@ pub enum FleaTerminalError {
         min: i32,
         max: i32,
     },
+
+    #[error(
+        "Invalid hostname {0:?}: need 1 to 31 printable ASCII characters without leading or trailing spaces"
+    )]
+    InvalidHostname(Box<str>),
 }
 
 impl StatelessFleaTerminal {
