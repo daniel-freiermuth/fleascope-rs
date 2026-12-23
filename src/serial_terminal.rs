@@ -67,7 +67,16 @@ pub struct IdleFleaTerminal {
     needs_resync: bool,
 }
 
-pub struct ConnectionLostError;
+/// Polling a [`BusyFleaTerminal`] failed: the serial connection is unusable
+/// and the terminal is gone. Reconnect to recover. `cause` is the read error
+/// that ended the connection — [`FleaTerminalError::ConnectionLost`] for an
+/// unplugged device, [`FleaTerminalError::Io`] for any other read failure.
+#[derive(Debug, thiserror::Error)]
+#[error("serial connection lost")]
+pub struct ConnectionLostError {
+    #[source]
+    pub cause: FleaTerminalError,
+}
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -575,11 +584,7 @@ impl BusyFleaTerminal {
                 Ok(TerminalStatus::Done(data, idle))
             }
             Ok(false) => Ok(TerminalStatus::Pending(self)),
-            Err(FleaTerminalError::ConnectionLost) => Err(ConnectionLostError),
-            Err(e) => {
-                tracing::warn!("Serial read error, treating the connection as lost: {e}");
-                Err(ConnectionLostError)
-            }
+            Err(cause) => Err(ConnectionLostError { cause }),
         }
     }
 }
@@ -1033,7 +1038,31 @@ pub(crate) mod tests {
             pending: Vec::new(),
             read_error: ErrorKind::Other,
         });
-        assert!(matches!(busy.try_get_result(), Err(ConnectionLostError)));
+        match busy.try_get_result() {
+            Err(ConnectionLostError {
+                cause: FleaTerminalError::Io(e),
+            }) => assert_eq!(e.kind(), ErrorKind::Other),
+            Err(ConnectionLostError { cause }) => panic!("unexpected cause: {cause}"),
+            Ok(_) => panic!("try_get_result() succeeded despite a failing read"),
+        }
+    }
+
+    #[test]
+    fn unplugged_port_in_try_get_result_reports_connection_lost_cause() {
+        let busy = busy_terminal(UnpluggedPort {
+            writable: true,
+            pending: Vec::new(),
+            read_error: ErrorKind::BrokenPipe,
+        });
+        let err: Box<dyn std::error::Error> = match busy.try_get_result() {
+            Err(e) => e.into(),
+            Ok(_) => panic!("try_get_result() succeeded on an unplugged port"),
+        };
+        let source = err.source().expect("ConnectionLostError carries its cause");
+        assert!(matches!(
+            source.downcast_ref::<FleaTerminalError>(),
+            Some(FleaTerminalError::ConnectionLost)
+        ));
     }
 
     /// Line-based fake FleaScope modelled on the StickOS terminal. Answers
@@ -1493,7 +1522,7 @@ pub(crate) mod tests {
             match busy.try_get_result() {
                 Ok(TerminalStatus::Pending(b)) => busy = b,
                 Ok(TerminalStatus::Done(data, _)) => break data,
-                Err(ConnectionLostError) => panic!("an interrupted read lost the connection"),
+                Err(e) => panic!("an interrupted read lost the connection: {:?}", e.cause),
             }
         };
         assert_eq!(String::from_utf8_lossy(&hostname), "smoke");
