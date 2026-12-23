@@ -114,6 +114,13 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   70 ms read timeout. Those bytes were lost, and after an odd number of them
   every later sample was decoded from the halves of two neighbouring samples.
   The next `read` now continues with them.
+- `DigitalStreamingScope::read_packet` waits as long as the firmware takes to
+  fill a packet. With a sample period above the port's 70 ms read timeout
+  (the periods up to 139 808 µs that firmware 4 allows, where
+  `compute_n_samples_per_packet` gives one sample per packet), it failed with
+  `TimedOut` on a healthy stream whenever it was called before the next
+  packet arrived. It now fails only when the stream stays silent for 70 ms
+  after the packet is due.
 
 ## [1.1.0] — 2026-11-23
 
