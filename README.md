@@ -59,7 +59,10 @@ let data = scope.read_sync(Duration::from_millis(5), trigger.into_trigger_fields
 ```rust
 use fleascope_rs::AnalogTrigger;
 
-let trigger = AnalogTrigger::start_capturing_when().rising_edge(1.5);
+// The probe's calibration converts the voltage into the raw trigger level.
+let trigger = AnalogTrigger::start_capturing_when(1.5)
+    .rising_edge()
+    .into_trigger(&x1)?;
 let data = scope.read_sync(Duration::from_millis(5), trigger.into_trigger_fields(), None)?;
 ```
 
