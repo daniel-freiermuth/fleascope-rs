@@ -4,7 +4,7 @@ use crate::serial_terminal::{
 };
 use crate::trigger_config::{DigitalTrigger, StringifiedTriggerConfig};
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a command other than a capture may take to return the prompt.
 /// These answer right away; only a capture waits for its trigger.
@@ -559,6 +559,9 @@ impl IdleFleaScope {
                 channel_mask,
                 n_samples_per_packet: n_samples_per_packet as usize,
                 packet_bytes,
+                packet_period: Duration::from_micros(
+                    u64::from(us_per_sample) * u64::from(n_samples_per_packet),
+                ),
                 serial,
             }),
             Err((serial, e)) => Err((
@@ -753,6 +756,9 @@ pub struct DigitalStreamingScope {
     pub n_samples_per_packet: usize,
     /// Bytes per packet = `ceil(n_samples_per_packet * popcount(channel_mask) / 8)`.
     packet_bytes: usize,
+    /// How long the firmware takes to fill a packet: `n_samples_per_packet`
+    /// sample periods, up to 139.8 ms per sample.
+    packet_period: Duration,
     serial: BusyFleaTerminal,
 }
 
@@ -769,10 +775,37 @@ impl DigitalStreamingScope {
     /// Reads exactly `packet_bytes` bytes (no header) and decodes
     /// exactly `n_samples_per_packet` samples — zero-padded trailing bits
     /// in the last byte are never decoded.
+    ///
+    /// Waits as long as the firmware takes to fill a packet
+    /// (`n_samples_per_packet` × `us_per_sample`), even when that is longer
+    /// than the port's 70 ms read timeout. Fails with `TimedOut` only when
+    /// the stream stays silent for a read timeout after the packet is due.
     pub fn read_packet(&mut self) -> Result<Vec<u16>, std::io::Error> {
         profiling::scope!("DigitalStreamingScope::read_packet");
-        let mut buffer = vec![0u8; self.packet_bytes];
-        self.serial.read_exact(&mut buffer)?;
+        let mut buffer = Vec::with_capacity(self.packet_bytes);
+        let due = Instant::now() + self.packet_period;
+        loop {
+            let read_start = Instant::now();
+            let missing = self.packet_bytes.saturating_sub(buffer.len());
+            // `read_to_end` keeps the bytes it read before an error, so a
+            // retry continues the packet.
+            match self
+                .serial
+                .by_ref()
+                .take(missing as u64)
+                .read_to_end(&mut buffer)
+            {
+                Ok(_) => break,
+                // A read that began before the packet was due has not waited
+                // a full read timeout past it: at slow rates the port times
+                // out while the firmware is still filling the packet.
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut && read_start < due => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if buffer.len() < self.packet_bytes {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
         Ok(Self::decode_packet(
             &buffer,
             self.channel_mask,
@@ -1159,6 +1192,36 @@ mod tests {
             stream.read(4).expect("stream resumed"),
             [0xfff, 0x000, 0x800, 0x000]
         );
+    }
+
+    /// At the longest period, `compute_n_samples_per_packet` gives 1 sample
+    /// per packet, so a packet comes every 139.8 ms: the port's 70 ms read
+    /// timeout fires twice before it is due. `read_packet` must wait for it,
+    /// and only report `TimedOut` once the stream stays silent past that.
+    #[test]
+    fn digital_read_packet_waits_for_a_packet_slower_than_the_read_timeout() {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+        use std::collections::VecDeque;
+        let mut device = FakeDevice::new(0, None, 0);
+        device.ver_reply = "4.0.0 (checksum 0x1a2b)";
+        // Channel 0 high, then low; the empty burst is a second timed-out read.
+        device.stream_bursts = VecDeque::from([&[0x01][..], &[][..], &[0x00][..]]);
+        let us_per_sample = IdleFleaScope::DIGITAL_STREAM_MAX_US_PER_SAMPLE;
+        let n = IdleFleaScope::compute_n_samples_per_packet(0x1, us_per_sample);
+        assert_eq!(n, 1);
+        device.stream_command = Some(format!("digital_stream 0x1 {us_per_sample} {n}"));
+        let mut stream = IdleFleaScope::new(idle_fake_device(device))
+            .expect("4.0.0 accepted")
+            .digital_stream(0x1, us_per_sample, n)
+            .map_err(|(_, e)| e)
+            .expect("digital stream started");
+
+        assert_eq!(stream.read_packet().expect("first packet"), [0x1]);
+        assert_eq!(stream.read_packet().expect("packet not due yet"), [0x0]);
+        let err = stream
+            .read_packet()
+            .expect_err("the stream stays silent past the next packet");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
 
     /// Four samples as the firmware prints them: `printf("%d,%x\n", adc, bits)`

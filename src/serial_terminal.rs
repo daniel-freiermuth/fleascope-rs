@@ -1058,7 +1058,8 @@ pub(crate) mod tests {
     /// pending even right after `clear()`, like a device sending faster than
     /// it is cleared. With `ctrl_c_stops_chatter`, CTRL-C ends the chatter
     /// instead, like a `stream` left running that CTRL-C stops.
-    /// `stream_bursts` is what the `stream_command` line sends, without a
+    /// `stream_bursts` is what the `stream_command` line (a `stream ...` or
+    /// `digital_stream ...` command) sends, without a
     /// prompt: the first burst right away, each later one after a pause longer
     /// than the port's read timeout, so the read that finds the line idle
     /// times out.
