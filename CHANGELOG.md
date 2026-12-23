@@ -161,6 +161,12 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   `TimedOut` on a healthy stream whenever it was called before the next
   packet arrived. It now fails only when the stream stays silent for 70 ms
   after the packet is due.
+- `DigitalStreamingScope::read_packet` no longer drops the bytes a read
+  received before it failed, e.g. with `TimedOut` when the stream stayed
+  silent for 70 ms after the packet was due. Packets carry no header, so
+  those bytes were lost and every later packet was decoded from the tail of
+  one packet and the head of the next. The next `read_packet` now continues
+  the packet with them.
 
 ## [1.1.0] — 2026-11-23
 

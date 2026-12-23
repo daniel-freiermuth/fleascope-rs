@@ -614,6 +614,7 @@ impl IdleFleaScope {
                 n_samples_per_packet: n_samples_per_packet as usize,
                 packet_bytes,
                 packet_period: sample_period * n_samples_per_packet,
+                received: Vec::with_capacity(packet_bytes),
                 serial,
             }),
             Err((serial, e)) => Err((
@@ -828,6 +829,9 @@ pub struct DigitalStreamingScope {
     /// How long the firmware takes to fill a packet: `n_samples_per_packet`
     /// sample periods, up to 139.8 ms per sample.
     packet_period: Duration,
+    /// Bytes of the current packet received so far: what a failed
+    /// [`Self::read_packet`] got.
+    received: Vec<u8>,
     serial: BusyFleaTerminal,
 }
 
@@ -849,20 +853,21 @@ impl DigitalStreamingScope {
     /// (`n_samples_per_packet` × `us_per_sample`), even when that is longer
     /// than the port's 70 ms read timeout. Fails with `TimedOut` only when
     /// the stream stays silent for a read timeout after the packet is due.
+    /// A failed read loses nothing: the next call continues the packet with
+    /// the bytes the failed call received.
     pub fn read_packet(&mut self) -> Result<Vec<u16>, std::io::Error> {
         profiling::scope!("DigitalStreamingScope::read_packet");
-        let mut buffer = Vec::with_capacity(self.packet_bytes);
         let due = Instant::now() + self.packet_period;
         loop {
             let read_start = Instant::now();
-            let missing = self.packet_bytes.saturating_sub(buffer.len());
+            let missing = self.packet_bytes.saturating_sub(self.received.len());
             // `read_to_end` keeps the bytes it read before an error, so a
-            // retry continues the packet.
+            // retry, or the next call after a failure, continues the packet.
             match self
                 .serial
                 .by_ref()
                 .take(missing as u64)
-                .read_to_end(&mut buffer)
+                .read_to_end(&mut self.received)
             {
                 Ok(_) => break,
                 // A read that began before the packet was due has not waited
@@ -872,14 +877,13 @@ impl DigitalStreamingScope {
                 Err(e) => return Err(e),
             }
         }
-        if buffer.len() < self.packet_bytes {
+        if self.received.len() < self.packet_bytes {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
-        Ok(Self::decode_packet(
-            &buffer,
-            self.channel_mask,
-            self.n_samples_per_packet,
-        ))
+        let samples =
+            Self::decode_packet(&self.received, self.channel_mask, self.n_samples_per_packet);
+        self.received.clear();
+        Ok(samples)
     }
 
     /// Unpack the firmware's LSB-first bit stream: sample `s`, active channel
@@ -1375,6 +1379,34 @@ mod tests {
             );
             scope = returned;
         }
+    }
+
+    /// A stream pause longer than the port's read timeout once the packet is
+    /// due fails the `read_packet` that hits it. The bytes it already received
+    /// must not be lost: packets carry no header, so the next call has to
+    /// continue the packet or every later one is decoded misaligned.
+    #[test]
+    fn digital_read_packet_keeps_received_bytes_across_a_read_timeout() {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+        use std::collections::VecDeque;
+        let mut device = FakeDevice::new(0, None, 0);
+        device.ver_reply = "4.0.0 (checksum 0x1a2b)";
+        // 8 channels, 2 samples: each packet is 2 bytes, one per sample. The
+        // device pauses after the first byte of the first packet.
+        device.stream_bursts = VecDeque::from([&[0xaa][..], &[0x55, 0x0f, 0xf0][..]]);
+        device.stream_command = Some("digital_stream 0xff 0 2".to_string());
+        let mut stream = IdleFleaScope::new(idle_fake_device(device))
+            .expect("4.0.0 accepted")
+            .digital_stream(0xff, Duration::ZERO, 2)
+            .map_err(|(_, e)| e)
+            .expect("digital stream started");
+
+        let err = stream
+            .read_packet()
+            .expect_err("the pause past the due packet times the read out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(stream.read_packet().expect("stream resumed"), [0xaa, 0x55]);
+        assert_eq!(stream.read_packet().expect("stream resumed"), [0x0f, 0xf0]);
     }
 
     /// Four samples as the firmware prints them: `printf("%d,%x\n", adc, bits)`
