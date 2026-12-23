@@ -47,8 +47,11 @@ pub enum CaptureConfigError {
     #[error("Time frame too small (min 112 microseconds)")]
     TimeFrameTooSmall,
 
-    #[error("Delay too large (max 1 second)")]
-    DelayTooLarge,
+    /// The delay exceeds `max`: 1 second or 1 000 000 delay samples at the time
+    /// frame's sample rate, whichever is shorter. Time frames under 2 ms sample
+    /// above 1 MSPS, so their maximum is below 1 second (55 ms at 112 µs).
+    #[error("Delay too large (max {max:?} for this time frame)")]
+    DelayTooLarge { max: Duration },
 
     #[error("Voltage out of range")]
     VoltageOutOfRange,
@@ -420,11 +423,6 @@ impl IdleFleaScope {
             return Err(CaptureConfigError::TimeFrameTooSmall);
         }
 
-        // Validate delay
-        if delay.as_secs_f64() > 1.0 {
-            return Err(CaptureConfigError::DelayTooLarge);
-        }
-
         let number1 = Self::MSPS * (time_frame.as_micros() as u32) / Self::TOTAL_SAMPLES;
         if number1 == 0 {
             return Err(CaptureConfigError::TimeFrameTooSmall);
@@ -433,9 +431,16 @@ impl IdleFleaScope {
         let prescaler = Self::number1_to_prescaler(number1)?;
         let effective_msps = Self::prescaler_to_effective_msps(prescaler);
 
+        // Validate delay: at most 1 second and at most 1M delay samples, which
+        // is shorter at the above-1-MSPS rates of time frames under 2 ms.
         let delay_samples = (delay.as_micros() as f64 * effective_msps) as u32;
-        if delay_samples > 1_000_000 {
-            return Err(CaptureConfigError::DelayTooLarge);
+        if delay.as_secs_f64() > 1.0 || delay_samples > 1_000_000 {
+            // Longest whole-µs delay whose samples still truncate to at most 1M.
+            let max_samples_delay =
+                Duration::from_micros((1_000_001.0 / effective_msps).ceil() as u64 - 1);
+            return Err(CaptureConfigError::DelayTooLarge {
+                max: max_samples_delay.min(Duration::from_secs(1)),
+            });
         }
         Ok((
             effective_msps,
@@ -1079,6 +1084,51 @@ mod tests {
             read(min - 1),
             Err(CaptureConfigError::TimeFrameTooSmall)
         ));
+    }
+
+    #[test]
+    fn test_prepare_read_command_delay_error_names_the_real_max() {
+        let read = |time_frame, delay| {
+            let trigger = DigitalTrigger::start_capturing_when()
+                .is_matching()
+                .into_trigger_fields();
+            IdleFleaScope::prepare_read_command(time_frame, trigger, Some(delay))
+        };
+        // Every time frame under 2 ms has its own above-1-MSPS rate; the rest share 1 second.
+        let time_frames = (112..=2_100).chain([10_000, 1_000_000, 3_490_000]);
+        for time_frame in time_frames.map(Duration::from_micros) {
+            // The max the error names is what callers see: it must be accepted, and
+            // anything above it refused with the same max.
+            let max = match read(time_frame, Duration::from_secs(2)) {
+                Err(CaptureConfigError::DelayTooLarge { max }) => max,
+                other => panic!("{time_frame:?}: {other:?}"),
+            };
+            if time_frame >= Duration::from_millis(2) {
+                assert_eq!(max, Duration::from_secs(1), "{time_frame:?}");
+            }
+            let at_max = read(time_frame, max);
+            assert!(
+                at_max.is_ok(),
+                "{time_frame:?}: max {max:?} rejected: {at_max:?}"
+            );
+            let above = read(time_frame, max + Duration::from_micros(1));
+            assert!(
+                matches!(above, Err(CaptureConfigError::DelayTooLarge { max: m }) if m == max),
+                "{time_frame:?}: 1us above max {max:?}: {above:?}"
+            );
+        }
+        // 1 ms frames sample at 2 MSPS and 112 µs ones at 600/33 MSPS.
+        for (time_frame, max) in [(1_000, 500), (112, 55)] {
+            let time_frame = Duration::from_micros(time_frame);
+            let max = Duration::from_millis(max);
+            let result = read(time_frame, Duration::from_millis(600));
+            assert!(
+                matches!(result, Err(CaptureConfigError::DelayTooLarge { max: m }) if m == max),
+                "{time_frame:?}: {result:?}"
+            );
+        }
+        let (_, command) = read(Duration::from_millis(1), Duration::from_millis(500)).unwrap();
+        assert!(command.ends_with(" 1000000"), "{command}");
     }
 
     /// Samples 0x123, 0x456, 0x789, 0xabc, 0xfff, 0x000, 0x800, 0x000 packed

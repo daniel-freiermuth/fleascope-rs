@@ -48,6 +48,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   `sample_rate()` gives the rate used). Rates out of range are rejected with
   `CaptureConfigError::InvalidStreamSampleRate`. Above about 764 ksps USB
   cannot carry the stream and the firmware silently drops samples.
+- `CaptureConfigError::DelayTooLarge` is `DelayTooLarge { max: Duration }`
+  and names the longest delay accepted for the requested time frame. Time
+  frames under 2 ms sample above 1 MSPS and allow at most 1 000 000 delay
+  samples, so their maximum is below 1 second (500 ms at 1 ms, 55 ms at
+  112 µs); the error said "max 1 second" for them.
 
 ### Changed
 - `stream` asks the firmware for 12-bit samples packed two per three bytes
