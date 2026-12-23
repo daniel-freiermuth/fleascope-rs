@@ -178,6 +178,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   those bytes were lost and every later packet was decoded from the tail of
   one packet and the head of the next. The next `read_packet` now continues
   the packet with them.
+- `FleaProbe::calibrate_0` and `calibrate_3v3` (and
+  `read_stable_value_for_calibration`) no longer hang on a device that stops
+  answering: their auto-trigger capture gives up after 5 s with
+  `CalibrationError::SerialTerminal(FleaTerminalError::Timeout)`. Captures
+  started with `read_sync` still wait for their trigger without a limit.
 
 ## [1.1.0] — 2026-11-23
 
