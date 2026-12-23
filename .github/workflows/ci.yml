@@ -73,6 +73,32 @@ jobs:
       # zero devices, so no FleaScope hardware is needed. Includes doctests.
       - run: cargo test --locked
 
+  # Builds and tests on the oldest rustc Cargo.toml's `rust-version` claims,
+  # so a change that needs a newer compiler fails here instead of for a user
+  # on that toolchain. The version is read from Cargo.toml, the one place it
+  # is declared.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: |
+          version=$(sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::Cargo.toml declares no rust-version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      # Builds every target (lib, unit tests, doctests).
+      - run: cargo test --locked
+
   doc:
     runs-on: ubuntu-latest
     steps:

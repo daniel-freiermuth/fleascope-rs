@@ -2,7 +2,10 @@
 name = "fleascope-rs"
 version = "1.1.0"
 edition = "2024"
-rust-version = "1.95"
+# The oldest rustc that builds the crate: let-chains and `slice::as_chunks`
+# are stable since 1.88. CI's `msrv` job builds and tests on exactly this
+# version, so raise it only together with code that needs the newer compiler.
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "Library to interact with a Fleascope"
 homepage = "https://github.com/daniel-freiermuth/fleascope-rs"
