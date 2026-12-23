@@ -62,6 +62,11 @@ pub enum CaptureConfigError {
     #[error("Invalid digital sample period {requested} µs (max {max} µs)")]
     InvalidSamplePeriod { requested: u32, max: u32 },
 
+    #[error(
+        "Invalid stream sample rate {0} Hz (must round to a period of 2..=65535 ticks of the 120 MHz bus clock, about 1.83 kHz to 60 MHz)"
+    )]
+    InvalidStreamSampleRate(f64),
+
     #[error("Serial terminal error: {0}")]
     SerialTerminal(#[from] FleaTerminalError),
 
@@ -302,13 +307,6 @@ impl IdleFleaScope {
         Some((major, minor, patch))
     }
 
-    /// `stream` arguments that reproduce the 3.x stream: 2333 bus-clock ticks
-    /// (≈ 51.4 ksps), the sum of 4 of the 5 interleaved readings, 16 bits per
-    /// sample. The firmware sends the 14-bit sum shifted left by 2 as a
-    /// little-endian u16; [`StreamingScope::read`] turns it back into the
-    /// rounded mean, a 12-bit ADC count like [`ScopeReading::raw_bnc`].
-    const STREAM_COMMAND: &str = "stream 2333 4 16";
-
     /// Longest `digital_stream` sample period the firmware accepts.
     const DIGITAL_STREAM_MAX_US_PER_SAMPLE: u32 = 139_808;
 
@@ -506,12 +504,15 @@ impl IdleFleaScope {
         Ok(ScopeReading::from_wire_bytes(effective_msps, &data)?)
     }
 
-    pub fn stream(self) -> Result<StreamingScope, (Self, FleaTerminalError)> {
-        match self.serial.exec_async(Self::STREAM_COMMAND) {
+    /// Stream the analog input at `config`'s sample rate until
+    /// [`StreamingScope::stop`]; read the samples with [`StreamingScope::read`].
+    pub fn stream(self, config: StreamConfig) -> Result<StreamingScope, (Self, FleaTerminalError)> {
+        match self.serial.exec_async(&config.command()) {
             Ok(serial) => Ok(StreamingScope {
                 hostname: self.hostname,
                 serial,
                 received: Vec::new(),
+                carry: None,
             }),
             Err((serial, e)) => Err((
                 Self {
@@ -620,11 +621,75 @@ impl IdleFleaScope {
     }
 }
 
+/// Sample rate of an analog [`IdleFleaScope::stream`].
+///
+/// Each sample is the rounded mean of 4 of the 5 interleaved ADC readings the
+/// firmware takes per sample period, a 12-bit ADC count like
+/// [`ScopeReading::raw_bnc`]. The firmware sends it as 12 bits, so the stream
+/// needs 1.5 bytes per sample on the wire.
+///
+/// The firmware does not notice when USB cannot carry the stream: it overwrites
+/// samples before sending them, with no marker in the data. fleascope-fw's
+/// `docs/commands.md` measured 1152 kB/s on a Linux host, which at 1.5 bytes per
+/// sample is about 764 ksps; faster rates lose samples there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamConfig {
+    /// Sample period in bus-clock ticks, the firmware's `stream` argument.
+    period_ticks: u16,
+}
+
+impl StreamConfig {
+    const BUS_CLOCK_HZ: f64 = IdleFleaScope::MCU_MHZ * 1e6;
+    /// Shortest sample period the firmware accepts.
+    const MIN_PERIOD_TICKS: u16 = 2;
+    /// Readings summed per sample. The firmware scales the 14-bit sum of 4
+    /// readings to 12 bits as `(sum + 2) >> 2`, their rounded mean.
+    const AVERAGING: u32 = 4;
+    /// Bits per sample on the wire.
+    const BITWIDTH: u32 = 12;
+
+    /// The sample period closest to `hz`: a whole number of 120 MHz bus-clock
+    /// ticks, 2..=65535, so about 1.83 kHz to 60 MHz. [`Self::sample_rate`]
+    /// gives the rate the device will use.
+    pub fn from_sample_rate(hz: f64) -> Result<Self, CaptureConfigError> {
+        // NaN casts to 0 and infinity to i64::MAX; both fail the range check.
+        u16::try_from((Self::BUS_CLOCK_HZ / hz).round() as i64)
+            .ok()
+            .filter(|&ticks| ticks >= Self::MIN_PERIOD_TICKS)
+            .map(|period_ticks| Self { period_ticks })
+            .ok_or(CaptureConfigError::InvalidStreamSampleRate(hz))
+    }
+
+    /// Samples per second the device streams.
+    pub fn sample_rate(&self) -> f64 {
+        Self::BUS_CLOCK_HZ / f64::from(self.period_ticks)
+    }
+
+    fn command(self) -> String {
+        format!(
+            "stream {} {} {}",
+            self.period_ticks,
+            Self::AVERAGING,
+            Self::BITWIDTH
+        )
+    }
+}
+
+impl Default for StreamConfig {
+    /// About 51.4 ksps (2333 ticks), the rate of the firmware's plain `stream`.
+    fn default() -> Self {
+        Self { period_ticks: 2333 }
+    }
+}
+
 pub struct StreamingScope {
     hostname: String,
     serial: BusyFleaTerminal,
     /// Bytes received but not yet returned: what a failed [`Self::read`] got.
     received: Vec<u8>,
+    /// The second sample of the last 3-byte group read, when the caller asked
+    /// for only the first; the next [`Self::read`] returns it first.
+    carry: Option<u16>,
 }
 
 impl StreamingScope {
@@ -636,16 +701,23 @@ impl StreamingScope {
         })
     }
 
-    /// Read `n` samples. A failed read, e.g. `TimedOut` when the stream
-    /// pauses longer than the port's read timeout, loses nothing: the next
-    /// call continues with the bytes it received.
+    /// Read the next `n` samples as 12-bit ADC counts.
+    ///
+    /// The firmware packs two samples into three bytes and sends them together,
+    /// so an odd `n` reads one sample ahead and returns it from the next call.
+    /// A failed read, e.g. `TimedOut` when the stream pauses longer than the
+    /// port's read timeout, loses nothing: the next call continues with the
+    /// carried sample and the bytes the failed call received.
     pub fn read(&mut self, n: usize) -> Result<Vec<u16>, std::io::Error> {
         profiling::scope!("StreamingScope::read");
-        let len = n * 2;
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let len = (n - usize::from(self.carry.is_some())).div_ceil(2) * 3;
         let missing = len.saturating_sub(self.received.len());
         self.received.reserve(missing);
         // Unlike `read_exact`, `read_to_end` keeps the bytes it read before an
-        // error, so the next call does not start in the middle of a sample.
+        // error, so the next call does not start in the middle of a group.
         self.serial
             .by_ref()
             .take(missing as u64)
@@ -653,18 +725,24 @@ impl StreamingScope {
         if self.received.len() < len {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
-        Ok(Self::decode_samples(self.received.drain(..len).as_slice()))
+        let mut samples = Vec::with_capacity(n + 1);
+        samples.extend(self.carry.take());
+        Self::unpack_samples(self.received.drain(..len).as_slice(), &mut samples);
+        if samples.len() > n {
+            self.carry = samples.pop();
+        }
+        Ok(samples)
     }
 
-    /// [`IdleFleaScope::STREAM_COMMAND`] makes the firmware send the sum of 4
-    /// 12-bit readings shifted left by 2. `(w + 8) >> 4` = `(sum + 2) >> 2` is
-    /// their rounded mean, exactly what 3.x firmware sent.
-    fn decode_samples(bytes: &[u8]) -> Vec<u16> {
-        let (pairs, _) = bytes.as_chunks::<2>();
-        pairs
-            .iter()
-            .map(|&pair| ((u32::from(u16::from_le_bytes(pair)) + 8) >> 4) as u16)
-            .collect()
+    /// Unpack the firmware's LSB-first 12-bit stream: bytes `b0 b1 b2` hold
+    /// sample 0 in `b0` and the low nibble of `b1`, sample 1 in the high
+    /// nibble of `b1` and `b2`.
+    fn unpack_samples(bytes: &[u8], samples: &mut Vec<u16>) {
+        let (groups, _) = bytes.as_chunks::<3>();
+        for &[b0, b1, b2] in groups {
+            let group = u32::from(b0) | u32::from(b1) << 8 | u32::from(b2) << 16;
+            samples.extend([(group & 0xfff) as u16, (group >> 12) as u16]);
+        }
     }
 }
 
@@ -953,42 +1031,118 @@ mod tests {
         ));
     }
 
-    /// `stream 2333 4 16` sends the sum of 4 readings shifted left by 2
-    /// (fleascope-fw docs/commands.md); decoding gives their rounded mean, like
-    /// 3.x firmware's `(sum + 2) >> 2`.
-    #[test]
-    fn stream_batches_decode_to_rounded_mean() {
-        let sums: [[u16; 4]; 4] = [[2048; 4], [0, 0, 0, 1], [4095; 4], [1000, 1000, 1001, 1001]];
-        let wire: Vec<u8> = sums
-            .iter()
-            .flat_map(|readings| (readings.iter().sum::<u16>() << 2).to_le_bytes())
-            .collect();
-        let batch = StreamingScope::decode_samples(&wire);
-        // (sum + 2) >> 2: 8192 → 2048, 1 → 0, 16380 → 4095, 4002 → 1001.
-        assert_eq!(batch, vec![2048, 0, 4095, 1001]);
+    /// Samples 0x123, 0x456, 0x789, 0xabc, 0xfff, 0x000, 0x800, 0x000 packed
+    /// as fleascope-fw's `stream_pack_sample` sends them at bitwidth 12: LSB
+    /// first, two samples per three bytes.
+    const PACKED_STREAM: &[u8] = &[
+        0x23, 0x61, 0x45, 0x89, 0xc7, 0xab, 0xff, 0x0f, 0x00, 0x00, 0x08, 0x00,
+    ];
 
-        let mut x1 = FleaProbe::new();
-        x1.set_calibration(2048.0, 1000.0);
-        let volts: Vec<f64> = x1.voltages(&batch).unwrap().collect();
-        assert!(volts[0].abs() < 1e-9, "0 V input read as {} V", volts[0]);
+    fn streaming_scope(config: StreamConfig) -> StreamingScope {
+        streaming_scope_sending(config, PACKED_STREAM)
     }
 
-    /// A stream pause longer than the port's 70ms read timeout fails the read
-    /// that hits it. The bytes that read already received must not be lost:
-    /// the next read continues with them, so samples stay whole.
-    #[test]
-    fn stream_read_keeps_received_bytes_across_a_read_timeout() {
+    fn streaming_scope_sending(config: StreamConfig, bytes: &'static [u8]) -> StreamingScope {
         use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
         use std::collections::VecDeque;
         let mut device = FakeDevice::new(0, None, 0);
         device.ver_reply = "4.0.0 (checksum 0x1a2b)";
-        // Means 100, 200, 300, 400, i.e. wire words 0x0640, 0x0c80, 0x12c0,
-        // 0x1900; the device pauses after the first byte of the second word.
-        device.stream_bursts =
-            VecDeque::from([&[0x40, 0x06, 0x80][..], &[0x0c, 0xc0, 0x12, 0x00, 0x19][..]]);
+        device.stream_command = Some(config.command());
+        device.stream_bursts = VecDeque::from([bytes]);
+        let scope = IdleFleaScope::new(idle_fake_device(device)).expect("4.0.0 accepted");
+        scope
+            .stream(config)
+            .map_err(|(_, e)| e)
+            .expect("stream starts")
+    }
+
+    #[test]
+    fn stream_reads_odd_and_even_batches_in_order() {
+        let mut stream = streaming_scope(StreamConfig::default());
+        assert_eq!(stream.read(1).unwrap(), [0x123]);
+        assert_eq!(stream.read(0).unwrap(), []);
+        assert_eq!(stream.read(2).unwrap(), [0x456, 0x789]);
+        assert_eq!(stream.read(3).unwrap(), [0xabc, 0xfff, 0x000]);
+        assert_eq!(stream.read(1).unwrap(), [0x800]);
+        assert_eq!(stream.read(1).unwrap(), [0x000]);
+        // Nothing left: the device has not sent the next sample yet.
+        assert!(stream.read(1).is_err());
+    }
+
+    #[test]
+    fn stream_keeps_carried_sample_when_read_times_out() {
+        // The device has sent only the first group: 0x123 and 0x456.
+        let mut stream = streaming_scope_sending(StreamConfig::default(), &PACKED_STREAM[..3]);
+        assert_eq!(stream.read(1).unwrap(), [0x123]);
+        // 0x456 is carried; the second sample needs a group that has not arrived.
+        assert!(stream.read(2).is_err());
+        // A retry still gets 0x456, without a gap.
+        assert_eq!(stream.read(1).unwrap(), [0x456]);
+    }
+
+    #[test]
+    fn stream_reads_even_batches_without_carry() {
+        let mut stream = streaming_scope(StreamConfig::default());
+        assert_eq!(stream.read(4).unwrap(), [0x123, 0x456, 0x789, 0xabc]);
+        assert_eq!(stream.read(4).unwrap(), [0xfff, 0x000, 0x800, 0x000]);
+    }
+
+    #[test]
+    fn stream_config_requests_12_bit_rounded_mean_at_nearest_period() {
+        // Default keeps the firmware's ~51.4 ksps.
+        assert_eq!(StreamConfig::default().command(), "stream 2333 4 12");
+        let config = StreamConfig::from_sample_rate(51_429.0).unwrap();
+        assert_eq!(config, StreamConfig::default());
+        assert!((config.sample_rate() - 120e6 / 2333.0).abs() < 1e-6);
+        assert_eq!(
+            StreamConfig::from_sample_rate(500_000.0).unwrap().command(),
+            "stream 240 4 12"
+        );
+        // Firmware limits: 2..=65535 ticks.
+        assert_eq!(
+            StreamConfig::from_sample_rate(60e6).unwrap().command(),
+            "stream 2 4 12"
+        );
+        assert_eq!(
+            StreamConfig::from_sample_rate(120e6 / 65535.0)
+                .unwrap()
+                .command(),
+            "stream 65535 4 12"
+        );
+        for hz in [
+            120e6 / 65536.0,
+            100e6,
+            0.0,
+            -51_429.0,
+            f64::NAN,
+            f64::INFINITY,
+        ] {
+            assert!(
+                matches!(
+                    StreamConfig::from_sample_rate(hz),
+                    Err(CaptureConfigError::InvalidStreamSampleRate(r)) if r.to_bits() == hz.to_bits()
+                ),
+                "{hz} Hz accepted"
+            );
+        }
+    }
+
+    /// A stream pause longer than the port's 70ms read timeout fails the read
+    /// that hits it. The bytes that read already received must not be lost:
+    /// the next read continues with them, so groups stay aligned.
+    #[test]
+    fn stream_read_keeps_received_bytes_across_a_read_timeout() {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+        use std::collections::VecDeque;
+        let config = StreamConfig::default();
+        let mut device = FakeDevice::new(0, None, 0);
+        device.ver_reply = "4.0.0 (checksum 0x1a2b)";
+        device.stream_command = Some(config.command());
+        // The device pauses after the first byte of the second group.
+        device.stream_bursts = VecDeque::from([&PACKED_STREAM[..4], &PACKED_STREAM[4..]]);
         let mut stream = IdleFleaScope::new(idle_fake_device(device))
             .expect("4.0.0 accepted")
-            .stream()
+            .stream(config)
             .map_err(|(_, e)| e)
             .expect("stream started");
 
@@ -996,8 +1150,15 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         // Fewer samples than the failed read asked for are served from the
         // bytes it received; the rest picks up after them.
-        assert_eq!(stream.read(1).expect("stream resumed"), [100]);
-        assert_eq!(stream.read(3).expect("stream resumed"), [200, 300, 400]);
+        assert_eq!(stream.read(1).expect("stream resumed"), [0x123]);
+        assert_eq!(
+            stream.read(3).expect("stream resumed"),
+            [0x456, 0x789, 0xabc]
+        );
+        assert_eq!(
+            stream.read(4).expect("stream resumed"),
+            [0xfff, 0x000, 0x800, 0x000]
+        );
     }
 
     /// Four samples as the firmware prints them: `printf("%d,%x\n", adc, bits)`

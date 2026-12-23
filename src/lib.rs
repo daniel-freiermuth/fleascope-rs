@@ -144,5 +144,5 @@ pub use flea_connector::{DeviceSelector, FleaConnector, FleaConnectorError, Flea
 
 pub use flea_scope::{
     DigitalStreamingScope, FleaProbe, IdleFleaScope, ParseError, ReadStatus, ReadingFleaScope,
-    ScopeReading, Waveform,
+    ScopeReading, StreamConfig, StreamingScope, Waveform,
 };
