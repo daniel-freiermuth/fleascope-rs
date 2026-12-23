@@ -54,6 +54,17 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   instead of being discarded.
 - `CaptureConfigError::TimeFrameTooSmall` now names the real minimum time
   frame, 112 µs. It said 111 µs, but a 111 µs read was always rejected.
+- Building on Linux no longer needs `libudev-dev` or `pkg-config`: device
+  discovery reads `/sys/class/tty` instead of linking the system libudev.
+  Devices are found by the same USB vendor/product IDs.
+- On Linux, `FleaDevice::name` is now the USB product string (the device
+  hostname) exactly as the device sends it, trimmed. libudev turned every `_`
+  into a space, so a FleaScope named `lab_scope_1` was reported as
+  `lab scope 1`. It is now reported as `lab_scope_1`. A
+  `DeviceSelector::ByName`/`ByNameOnPort` name saved from the old report
+  must be updated.
+- On Linux without sysfs at `/sys/class/tty` (some chroots and sandboxes),
+  device discovery finds no devices, as it did with libudev.
 
 ### Fixed
 - Connecting, `cancel()` and the resync after a failed command no longer hang

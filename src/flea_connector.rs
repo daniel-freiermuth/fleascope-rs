@@ -135,7 +135,71 @@ impl FleaConnector {
     pub fn get_available_devices(
         name: Option<&str>,
     ) -> Result<impl Iterator<Item = FleaDevice> + use<>, FleaConnectorError> {
-        Ok(Self::devices_among(serialport::available_ports()?, name))
+        Ok(Self::devices_among(Self::available_ports()?, name))
+    }
+
+    /// The system's serial ports.
+    ///
+    /// On Linux serialport scans `/sys/class/tty` and panics if it cannot
+    /// list it. Without sysfs (a chroot) there are no ports to find, as with
+    /// libudev, so report none; any other listing error (a sandbox denying
+    /// it) is returned as an error.
+    fn available_ports() -> serialport::Result<Vec<serialport::SerialPortInfo>> {
+        #[cfg(target_os = "linux")]
+        return Self::available_ports_in(std::path::Path::new("/sys/class/tty"));
+        #[cfg(not(target_os = "linux"))]
+        return serialport::available_ports();
+    }
+
+    /// [`Self::available_ports`] with serialport's Linux scan directory as
+    /// `tty_class`, so the missing-sysfs case is testable.
+    #[cfg(target_os = "linux")]
+    fn available_ports_in(
+        tty_class: &std::path::Path,
+    ) -> serialport::Result<Vec<serialport::SerialPortInfo>> {
+        // Probe with the same open serialport's scanner does, not a stat, and
+        // close it again before the scan so the probe cannot take the last
+        // free descriptor from serialport's own open.
+        match std::fs::read_dir(tty_class).map(drop) {
+            Ok(()) => {
+                let mut ports = serialport::available_ports()?;
+                Self::sort_by_sysfs_path(&mut ports, tty_class);
+                Self::name_unnamed_usb_ports(&mut ports);
+                Ok(ports)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Order `ports` by their sysfs device path, i.e. by USB topology, as
+    /// libudev's enumerator did. serialport's sysfs scan returns them in
+    /// directory hash order, which would make "the first" device (for
+    /// [`DeviceSelector::Default`] or a name shared by several) depend on
+    /// tty numbering instead of the port each device is plugged into.
+    #[cfg(target_os = "linux")]
+    fn sort_by_sysfs_path(ports: &mut [serialport::SerialPortInfo], tty_class: &std::path::Path) {
+        ports.sort_by_cached_key(|port| {
+            let class_link = std::path::Path::new(&port.port_name)
+                .file_name()
+                .map(|tty| tty_class.join(tty));
+            class_link.map(|link| link.canonicalize().unwrap_or(link))
+        });
+    }
+
+    /// Name USB ports without a product string by their product ID in hex,
+    /// as udev's `ID_MODEL_ENC` (which libudev-based discovery read) did:
+    /// serialport's sysfs scan leaves `product` unset, and
+    /// [`Self::devices_among`] would then drop the device.
+    #[cfg(target_os = "linux")]
+    fn name_unnamed_usb_ports(ports: &mut [serialport::SerialPortInfo]) {
+        for port in ports {
+            if let serialport::SerialPortType::UsbPort(usb_info) = &mut port.port_type
+                && usb_info.product.is_none()
+            {
+                usb_info.product = Some(format!("{:04x}", usb_info.pid));
+            }
+        }
     }
 
     /// The `FleaScope` devices among `ports`, only those named `name` if given
@@ -169,7 +233,7 @@ impl FleaConnector {
 
     /// Get the port for a device with the given name, or for any device if `None`
     fn get_device_port(name: Option<&str>) -> Result<String, FleaConnectorError> {
-        Self::find_device_port(name, serialport::available_ports()?)
+        Self::find_device_port(name, Self::available_ports()?)
     }
 
     /// Find the port of the first `FleaScope` device among `ports` with the given
@@ -248,6 +312,81 @@ mod tests {
                 panic!("Unexpected error: {:?}", e);
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ports_are_ordered_by_sysfs_device_path_like_libudev() {
+        // A fake /sys: ttyACM0 sits on USB port 1-2, ttyACM1 on 1-1.
+        let root = std::env::temp_dir().join(format!("fleascope-sysfs-{}", std::process::id()));
+        let tty_class = root.join("class/tty");
+        std::fs::create_dir_all(&tty_class).unwrap();
+        for (tty, usb_port) in [("ttyACM0", "1-2"), ("ttyACM1", "1-1")] {
+            let dev = root.join(format!("devices/usb1/{usb_port}/{usb_port}:1.0/tty/{tty}"));
+            std::fs::create_dir_all(&dev).unwrap();
+            std::os::unix::fs::symlink(&dev, tty_class.join(tty)).unwrap();
+        }
+        let mut ports = vec![
+            usb_port("/dev/ttyACM0", 0x0403, 0xa660, "Flea-Scope"),
+            usb_port("/dev/ttyACM1", 0x0403, 0xa660, "Flea-Scope"),
+        ];
+        FleaConnector::sort_by_sysfs_path(&mut ports, &tty_class);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let names: Vec<_> = ports.iter().map(|p| p.port_name.as_str()).collect();
+        assert_eq!(names, ["/dev/ttyACM1", "/dev/ttyACM0"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn usb_port_without_product_string_is_named_by_hex_product_id_like_udev() {
+        let mut ports = vec![serialport::SerialPortInfo {
+            port_name: "/dev/ttyACM0".to_string(),
+            port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
+                vid: 0x1b4f,
+                pid: 0xe66e,
+                serial_number: None,
+                manufacturer: None,
+                product: None,
+            }),
+        }];
+        FleaConnector::name_unnamed_usb_ports(&mut ports);
+
+        let devices: Vec<_> = FleaConnector::devices_among(ports, None).collect();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "e66e");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn enumeration_without_sysfs_finds_no_ports_instead_of_panicking() {
+        let ports =
+            FleaConnector::available_ports_in(std::path::Path::new("/nonexistent/sys/class/tty"))
+                .unwrap();
+        assert!(ports.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn enumeration_with_unlistable_sysfs_returns_error_instead_of_panicking() {
+        use std::os::unix::fs::PermissionsExt;
+        // Exists (so a stat succeeds) but cannot be listed, as under a
+        // sandbox that denies reading /sys/class/tty.
+        let dir = std::env::temp_dir().join(format!("fleascope-tty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listable = std::fs::read_dir(&dir).is_ok(); // root ignores permissions
+        let result = FleaConnector::available_ports_in(&dir);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        if listable {
+            return;
+        }
+        let err = result.unwrap_err();
+        assert_eq!(
+            err.kind(),
+            serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied)
+        );
     }
 
     #[cfg(unix)]
