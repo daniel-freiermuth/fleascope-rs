@@ -66,6 +66,14 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   frames under 2 ms sample above 1 MSPS and allow at most 1 000 000 delay
   samples, so their maximum is below 1 second (500 ms at 1 ms, 55 ms at
   112 µs); the error said "max 1 second" for them.
+- `IdleFleaScope::digital_stream` and `compute_n_samples_per_packet` take the
+  sample period as a `Duration` instead of a `u32` of microseconds, so it can
+  no longer be swapped with the `u32` sample count without a compile error.
+  `digital_stream(mask, us, n)` becomes
+  `digital_stream(mask, Duration::from_micros(us), n)`. A period that is not
+  a whole number of microseconds is rejected with
+  `CaptureConfigError::InvalidSamplePeriod`, whose `requested` and `max` are
+  now `Duration`s.
 
 ### Changed
 - `stream` asks the firmware for 12-bit samples packed two per three bytes
