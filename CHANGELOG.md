@@ -78,6 +78,9 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   must be updated.
 - On Linux without sysfs at `/sys/class/tty` (some chroots and sandboxes),
   device discovery finds no devices, as it did with libudev.
+- The minimum supported Rust version is lowered from 1.95 to 1.88. 1.95 was
+  only required by a dependency that has since been removed; 1.88 is the
+  oldest rustc that builds the crate, and CI now builds and tests on it.
 
 ### Fixed
 - Connecting, `cancel()` and the resync after a failed command no longer hang
