@@ -1119,6 +1119,9 @@ pub(crate) mod tests {
         pub(crate) ver_reply: &'static str,
         pub(crate) stream_command: Option<String>,
         pub(crate) stream_bursts: VecDeque<&'static [u8]>,
+        /// Once the stream has sent every burst, reads report end of file
+        /// (`Ok(0)`) instead of timing out, as from a port that closed.
+        pub(crate) stream_ends: bool,
         streaming: bool,
     }
 
@@ -1147,6 +1150,7 @@ pub(crate) mod tests {
                 ctrl_c_stops_chatter: false,
                 stream_command: None,
                 stream_bursts: VecDeque::new(),
+                stream_ends: false,
                 streaming: false,
             }
         }
@@ -1165,6 +1169,13 @@ pub(crate) mod tests {
                 return Ok(n);
             }
             let mut replies = self.replies.borrow_mut();
+            if self.stream_ends
+                && self.streaming
+                && replies.is_empty()
+                && self.stream_bursts.is_empty()
+            {
+                return Ok(0);
+            }
             if self.stall > 0 || replies.is_empty() {
                 self.stall = self.stall.saturating_sub(1);
                 std::thread::sleep(self.empty_read);

@@ -1409,6 +1409,30 @@ mod tests {
         assert_eq!(stream.read_packet().expect("stream resumed"), [0x0f, 0xf0]);
     }
 
+    /// A stream that ends partway through a packet fails with `UnexpectedEof`
+    /// rather than decoding the partial packet.
+    #[test]
+    fn digital_read_packet_reports_a_stream_ending_mid_packet() {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+        use std::collections::VecDeque;
+        let mut device = FakeDevice::new(0, None, 0);
+        device.ver_reply = "4.0.0 (checksum 0x1a2b)";
+        // 8 channels, 2 samples: 2 bytes per packet, of which only 1 arrives.
+        device.stream_bursts = VecDeque::from([&[0xaa][..]]);
+        device.stream_ends = true;
+        device.stream_command = Some("digital_stream 0xff 0 2".to_string());
+        let mut stream = IdleFleaScope::new(idle_fake_device(device))
+            .expect("4.0.0 accepted")
+            .digital_stream(0xff, Duration::ZERO, 2)
+            .map_err(|(_, e)| e)
+            .expect("digital stream started");
+
+        let err = stream
+            .read_packet()
+            .expect_err("half a packet is not a packet");
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
     /// Four samples as the firmware prints them: `printf("%d,%x\n", adc, bits)`
     /// (fleascope-fw cpustick/scope-command.c), i.e. unprefixed hex bitmaps,
     /// with the CRLF line endings of the serial terminal.
