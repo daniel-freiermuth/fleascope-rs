@@ -1058,9 +1058,10 @@ pub(crate) mod tests {
     /// pending even right after `clear()`, like a device sending faster than
     /// it is cleared. With `ctrl_c_stops_chatter`, CTRL-C ends the chatter
     /// instead, like a `stream` left running that CTRL-C stops.
-    /// `stream_bursts` is what `stream ...` sends, without a prompt: the first
-    /// burst right away, each later one after a pause longer than the port's
-    /// read timeout, so the read that finds the line idle times out.
+    /// `stream_bursts` is what the `stream_command` line sends, without a
+    /// prompt: the first burst right away, each later one after a pause longer
+    /// than the port's read timeout, so the read that finds the line idle
+    /// times out.
     pub(crate) struct FakeDevice {
         line: Vec<u8>,
         replies: std::cell::RefCell<VecDeque<u8>>,
@@ -1078,6 +1079,7 @@ pub(crate) mod tests {
         chatter_pending: bool,
         ctrl_c_stops_chatter: bool,
         pub(crate) ver_reply: &'static str,
+        pub(crate) stream_command: Option<String>,
         pub(crate) stream_bursts: VecDeque<&'static [u8]>,
         streaming: bool,
     }
@@ -1105,6 +1107,7 @@ pub(crate) mod tests {
                 chatty: false,
                 chatter_pending: false,
                 ctrl_c_stops_chatter: false,
+                stream_command: None,
                 stream_bursts: VecDeque::new(),
                 streaming: false,
             }
@@ -1179,7 +1182,12 @@ pub(crate) mod tests {
                                 ver_reply.as_bytes()
                             }
                             (false, b"hostname") => b"smoke\r\n> ",
-                            (false, l) if l.starts_with(b"stream ") => {
+                            (false, l)
+                                if self
+                                    .stream_command
+                                    .as_ref()
+                                    .is_some_and(|command| l == command.as_bytes()) =>
+                            {
                                 self.streaming = true;
                                 self.stream_bursts.pop_front().unwrap_or_default()
                             }

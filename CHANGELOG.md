@@ -41,12 +41,20 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   level was sent as e.g. `-5 0`, which the firmware armed as a falling-edge
   trigger at +5. The `level` field is now private; read it with
   `AnalogTrigger::level()`.
+- `IdleFleaScope::stream` takes a `StreamConfig` that sets the sample rate.
+  `scope.stream()` becomes `scope.stream(StreamConfig::default())` for the
+  previous ~51.4 ksps, or `StreamConfig::from_sample_rate(hz)?` for another
+  rate (about 1.83 kHz to 60 MHz, rounded to whole 120 MHz bus-clock ticks;
+  `sample_rate()` gives the rate used). Rates out of range are rejected with
+  `CaptureConfigError::InvalidStreamSampleRate`. Above about 764 ksps USB
+  cannot carry the stream and the firmware silently drops samples.
 
 ### Changed
-- `stream` sends `stream 2333 4 16`. Firmware 4.0's plain `stream` would send
-  single unaveraged readings; these arguments keep the 3.x rate (~51.4 ksps)
-  and averaging, and `StreamingScope::read` still returns the rounded mean of
-  4 readings as 12-bit ADC counts.
+- `stream` asks the firmware for 12-bit samples packed two per three bytes
+  (`stream <ticks> 4 12`) instead of 3.x's 16-bit words, so the stream needs
+  25% fewer bytes. Firmware 4.0's plain `stream` would send single unaveraged
+  readings; the averaging argument keeps 3.x's, and `StreamingScope::read`
+  still returns the rounded mean of 4 readings as 12-bit ADC counts.
 - `digital_stream` periods above ~8.7 ms are no longer clamped by the
   firmware: `compute_n_samples_per_packet` uses the real rate, and periods
   above 139 808 µs are rejected with `CaptureConfigError::InvalidSamplePeriod`.
