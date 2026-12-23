@@ -486,11 +486,23 @@ impl IdleFleaScope {
     ) -> Result<ScopeReading, CaptureConfigError> {
         profiling::scope!("read_sync");
 
+        // No timeout: the capture waits for its trigger, which may take arbitrarily long.
+        self.capture(time_frame, trigger_fields, delay, None)
+    }
+
+    /// [`Self::read_sync`] that gives up after `timeout`, for captures whose
+    /// trigger fires right away.
+    fn capture(
+        &mut self,
+        time_frame: Duration,
+        trigger_fields: StringifiedTriggerConfig,
+        delay: Option<Duration>,
+        timeout: Option<Duration>,
+    ) -> Result<ScopeReading, CaptureConfigError> {
         let (effective_msps, command) =
             Self::prepare_read_command(time_frame, trigger_fields, delay)?;
 
-        // No timeout: the capture waits for its trigger, which may take arbitrarily long.
-        let data = self.serial.exec_sync(&command, None)?;
+        let data = self.serial.exec_sync(&command, timeout)?;
         Ok(ScopeReading::from_wire_bytes(effective_msps, &data)?)
     }
 
@@ -751,7 +763,14 @@ impl FleaProbe {
             .is_matching()
             .into_trigger_fields();
 
-        let capture = match scope.read_sync(Duration::from_millis(20), trigger_fields, None) {
+        // The auto trigger fires at once, so a silent device is bounded like
+        // any other non-capture command.
+        let capture = match scope.capture(
+            Duration::from_millis(20),
+            trigger_fields,
+            None,
+            Some(COMMAND_TIMEOUT),
+        ) {
             Ok(reading) => reading,
             Err(CaptureConfigError::SerialTerminal(e)) => return Err(e.into()),
             Err(CaptureConfigError::MalformedCapture(e)) => return Err(e.into()),
@@ -1178,6 +1197,36 @@ mod tests {
             }
             Ok(other) => panic!("expected Timeout error, got {other:?}"),
             Err(_) => panic!("IdleFleaScope::new() did not return within 15s on a silent device"),
+        }
+    }
+
+    #[test]
+    fn read_stable_value_for_calibration_times_out_when_device_stops_answering() {
+        use crate::serial_terminal::tests::{SilentPort, idle_fake_device};
+
+        // A connected scope whose device then goes silent: the auto-trigger
+        // capture must give up instead of waiting for a reply forever.
+        let mut scope = IdleFleaScope {
+            serial: idle_fake_device(SilentPort),
+            hostname: "smoke".into(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                FleaProbe::new()
+                    .read_stable_value_for_calibration(&mut scope)
+                    .err(),
+            );
+        });
+        // Must give up after COMMAND_TIMEOUT; allow generous slack.
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(Some(CalibrationError::SerialTerminal(FleaTerminalError::Timeout { timeout }))) => {
+                assert_eq!(timeout, COMMAND_TIMEOUT);
+            }
+            Ok(other) => panic!("expected Timeout error, got {other:?}"),
+            Err(_) => panic!(
+                "read_stable_value_for_calibration() did not return within 15s on a silent device"
+            ),
         }
     }
 

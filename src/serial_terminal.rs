@@ -665,7 +665,7 @@ pub(crate) mod tests {
 
     /// Serial port whose device never answers: every read times out,
     /// like the real port opened with a 70ms read timeout.
-    struct SilentPort;
+    pub(crate) struct SilentPort;
 
     impl Read for SilentPort {
         fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
@@ -1317,7 +1317,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn idle_fake_device(device: FakeDevice) -> IdleFleaTerminal {
+    pub(crate) fn idle_fake_device(device: impl SerialPort + 'static) -> IdleFleaTerminal {
         IdleFleaTerminal::new(StatelessFleaTerminal {
             serial: Box::new(device),
         })
