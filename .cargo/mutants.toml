@@ -1,0 +1,12 @@
+# cargo-mutants configuration, read by local runs and by the PR mutation gate
+# (.github/workflows/mutants.yml) alike.
+
+# The suite runs with plain `cargo test --locked`, as in ci.yml.
+test_tool = "cargo"
+additional_cargo_args = ["--locked"]
+
+# Several tests deliberately wait out pty read timeouts and stalls, so the
+# suite takes about 8s even on a fast machine. Without a floor, a slow CI
+# runner could push a mutant that is merely slow past the auto-set timeout
+# and report it as TIMEOUT.
+minimum_test_timeout = 60
