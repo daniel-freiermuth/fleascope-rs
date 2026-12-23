@@ -122,6 +122,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   sending anything. The device commits at the first end-of-file record and
   ignores the rest, so such an image was flashed truncated (after `upgrade`
   had erased the parameter pages) and only then reported as `UpgradeFailed`.
+- `IdleFleaTerminal::flash_upgrade` refuses an image without an end-of-file
+  record with the new `FlashUpgradeError::MissingEof` before sending anything.
+  The device only commits at that record, so it erased the parameter pages,
+  took every record, and kept waiting for more until the flash timed out with
+  `Terminal(Timeout)` after 120 s.
 - `IdleFleaScope::set_waveform` rejects a frequency outside the waveform's
   range (square `10..=4_000_000` Hz, sine/triangle/ekg `2..=40_000` Hz) with
   the new `WaveformConfigError::FrequencyOutOfRange` before sending it. The
