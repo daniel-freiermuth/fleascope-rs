@@ -56,6 +56,21 @@ pub enum WaveformConfigError {
     SerialTerminal(#[from] FleaTerminalError),
 }
 
+/// Error from [`IdleFleaScope::set_hostname`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum HostnameConfigError {
+    /// The device could not store or report this name as given. Nothing was
+    /// sent, so the previous hostname stays set.
+    #[error(
+        "Invalid hostname {0:?}: need 1 to 31 printable ASCII characters without leading or trailing spaces"
+    )]
+    InvalidHostname(Box<str>),
+
+    #[error("Serial terminal error: {0}")]
+    SerialTerminal(#[from] FleaTerminalError),
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CaptureConfigError {
@@ -680,18 +695,18 @@ impl IdleFleaScope {
     /// [`DeviceSelector::ByName`] matches exactly. `hostname` must therefore
     /// be 1 to 31 printable ASCII characters without leading or trailing
     /// spaces; anything else returns
-    /// [`FleaTerminalError::InvalidHostname`] without contacting the device.
+    /// [`HostnameConfigError::InvalidHostname`] without contacting the device.
     /// The firmware would keep only the first 31 bytes, print the current
     /// name instead of setting an empty one, mangle non-ASCII bytes in the
     /// USB product name, and run the text after a line break as a command.
-    pub fn set_hostname(&mut self, hostname: &str) -> Result<(), FleaTerminalError> {
+    pub fn set_hostname(&mut self, hostname: &str) -> Result<(), HostnameConfigError> {
         if hostname.is_empty()
             || hostname.len() > 31
             || hostname.starts_with(' ')
             || hostname.ends_with(' ')
             || !hostname.bytes().all(|b| (b' '..=b'~').contains(&b))
         {
-            return Err(FleaTerminalError::InvalidHostname(hostname.into()));
+            return Err(HostnameConfigError::InvalidHostname(hostname.into()));
         }
         self.serial
             .exec_sync(&format!("hostname {hostname}"), Some(COMMAND_TIMEOUT))?;
@@ -2055,7 +2070,7 @@ mod tests {
             assert!(
                 matches!(
                     scope.set_hostname(&name),
-                    Err(FleaTerminalError::InvalidHostname(n)) if *n == *name
+                    Err(HostnameConfigError::InvalidHostname(n)) if *n == *name
                 ),
                 "{name:?}"
             );

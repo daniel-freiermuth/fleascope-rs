@@ -149,7 +149,7 @@ pub use serial_terminal::{
 pub use flea_connector::{DeviceSelector, FleaConnector, FleaConnectorError, FleaDevice};
 
 pub use flea_scope::{
-    Calibration, CalibrationLevels, DigitalStreamingScope, FleaProbe, IdleFleaScope, ParseError,
-    ReadStatus, ReadingFleaScope, ScopeReading, StreamConfig, StreamingScope, Waveform,
-    WaveformConfigError,
+    Calibration, CalibrationLevels, DigitalStreamingScope, FleaProbe, HostnameConfigError,
+    IdleFleaScope, ParseError, ReadStatus, ReadingFleaScope, ScopeReading, StreamConfig,
+    StreamingScope, Waveform, WaveformConfigError,
 };
