@@ -55,6 +55,12 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   firmware replies, now arrive wrapped in `WaveformConfigError::SerialTerminal`.
   Callers that propagated the error with `?` into `FleaTerminalError`,
   `FleaConnectorError` or `CaptureConfigError` must convert or handle it.
+- `IdleFleaScope::set_hostname` returns `Result<(), HostnameConfigError>`
+  instead of `Result<(), FleaTerminalError>`. A name the device could not
+  report is `HostnameConfigError::InvalidHostname` (see Fixed); terminal
+  failures now arrive wrapped in `HostnameConfigError::SerialTerminal`.
+  Callers that propagated the error with `?` into `FleaTerminalError`,
+  `FleaConnectorError` or `CaptureConfigError` must convert or handle it.
 - `FleaConnector::connect` and `IdleFleaScope::connect` take a
   `DeviceSelector` (`Default`, `ByName`, `ByPort`, `ByNameOnPort`) instead of
   two `Option<&str>` arguments for device name and port, which could be
@@ -145,7 +151,7 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   `Ok(())` was returned for a dead output. `0` still stops the generator.
 - `IdleFleaScope::set_hostname` rejects a name that is empty, longer than 31
   bytes, not printable ASCII, or starts or ends with a space with the new
-  `FleaTerminalError::InvalidHostname` before sending it. The firmware kept
+  `HostnameConfigError::InvalidHostname` before sending it. The firmware kept
   only the first 31 bytes (so `DeviceSelector::ByName` with the full name no
   longer found the device), ignored an empty name, and ran the text after a
   line break as a second command, all while `Ok(())` was returned.
