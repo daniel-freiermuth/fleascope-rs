@@ -848,11 +848,29 @@ impl StreamingScope {
     }
 }
 
+/// A running digital stream, started by [`IdleFleaScope::digital_stream`].
+///
+/// The device keeps the channel mask and packet size it was started with, and
+/// packets carry no header, so neither can be changed while streaming:
+///
+/// ```compile_fail
+/// # fn change(stream: &mut fleascope_rs::DigitalStreamingScope) {
+/// stream.channel_mask = 0x3;
+/// # }
+/// ```
+///
+/// ```compile_fail
+/// # fn change(stream: &mut fleascope_rs::DigitalStreamingScope) {
+/// stream.n_samples_per_packet = 64;
+/// # }
+/// ```
+///
+/// To change them, [`stop`](Self::stop) the stream and start a new one.
 pub struct DigitalStreamingScope {
     hostname: String,
-    pub channel_mask: u16,
+    channel_mask: u16,
     /// Pre-agreed samples per packet — no inline header in the wire format.
-    pub n_samples_per_packet: usize,
+    n_samples_per_packet: usize,
     /// Bytes per packet = `ceil(n_samples_per_packet * popcount(channel_mask) / 8)`.
     packet_bytes: usize,
     /// How long the firmware takes to fill a packet: `n_samples_per_packet`
@@ -865,6 +883,16 @@ pub struct DigitalStreamingScope {
 }
 
 impl DigitalStreamingScope {
+    /// The digital inputs being streamed: bit `n` = channel `n`.
+    pub fn channel_mask(&self) -> u16 {
+        self.channel_mask
+    }
+
+    /// Samples in each packet, and so in each [`Self::read_packet`] result.
+    pub fn n_samples_per_packet(&self) -> usize {
+        self.n_samples_per_packet
+    }
+
     pub fn stop(self) -> Result<IdleFleaScope, FleaTerminalError> {
         let serial = self.serial.cancel()?;
         Ok(IdleFleaScope {
@@ -1464,6 +1492,23 @@ mod tests {
             .map_err(|(_, e)| e)
             .expect("digital stream started");
         assert_eq!(stream.packet_period, Duration::from_millis(50));
+    }
+
+    /// The accessors report the parameters the device was started with, the
+    /// ones `read_packet` decodes by.
+    #[test]
+    fn digital_stream_reports_the_parameters_it_was_started_with() {
+        use crate::serial_terminal::tests::{FakeDevice, idle_fake_device};
+        let mut device = FakeDevice::new(0, None, 0);
+        device.ver_reply = "4.0.0 (checksum 0x1a2b)";
+        device.stream_command = Some("digital_stream 0x5 1000 8".into());
+        let stream = IdleFleaScope::new(idle_fake_device(device))
+            .expect("4.0.0 accepted")
+            .digital_stream(0x5, Duration::from_millis(1), 8)
+            .map_err(|(_, e)| e)
+            .expect("digital stream started");
+        assert_eq!(stream.channel_mask(), 0x5);
+        assert_eq!(stream.n_samples_per_packet(), 8);
     }
 
     /// The firmware takes whole microseconds: a sub-microsecond remainder or a
