@@ -91,6 +91,11 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   a whole number of microseconds is rejected with
   `CaptureConfigError::InvalidSamplePeriod`, whose `requested` and `max` are
   now `Duration`s.
+- `DigitalStreamingScope`'s `channel_mask` and `n_samples_per_packet` fields
+  are now private; read them with `channel_mask()` and
+  `n_samples_per_packet()`. Writing them never reached the device, so
+  `read_packet` returned made-up all-zero samples or bits on the wrong
+  channels as `Ok`. To change them, `stop()` the stream and start a new one.
 
 ### Changed
 - `stream` asks the firmware for 12-bit samples packed two per three bytes
