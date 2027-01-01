@@ -194,6 +194,10 @@ Supports firmware `>= 4.0.0, < 5.0.0`.
   answering: their auto-trigger capture gives up after 5 s with
   `CalibrationError::SerialTerminal(FleaTerminalError::Timeout)`. Captures
   started with `read_sync` still wait for their trigger without a limit.
+- `DeviceSelector::ByPort` and `ByNameOnPort` accept a symlink to the
+  FleaScope's port, such as `/dev/serial/by-id/...` or a custom udev alias.
+  They failed with `FleaConnectorError::InvalidPort`, because only the device
+  node itself (e.g. `/dev/ttyACM0`) was compared.
 
 ## [1.1.0] — 2026-11-23
 

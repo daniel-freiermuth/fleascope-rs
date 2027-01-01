@@ -47,7 +47,8 @@ pub enum DeviceSelector<'a> {
     Default,
     /// The first device whose USB product string is this name.
     ByName(&'a str),
-    /// The `FleaScope` device on this serial port, e.g. `/dev/ttyUSB0`.
+    /// The `FleaScope` device on this serial port, e.g. `/dev/ttyUSB0` or a
+    /// symlink to it such as `/dev/serial/by-id/...`.
     ByPort(&'a str),
     /// The device on `port`, which must be named `name`.
     ByNameOnPort { name: &'a str, port: &'a str },
@@ -72,15 +73,26 @@ impl FleaConnector {
         port: &str,
     ) -> Result<IdleFleaTerminal, FleaConnectorError> {
         log::debug!("Connecting to FleaScope on port {port}");
-        Self::validate_port(name, port)?;
+        Self::validate_port(name, port, Self::available_ports()?)?;
         Self::open_port(port)
     }
 
-    /// Validate that a given port corresponds to a `FleaScope` device
-    fn validate_port(name: Option<&str>, port: &str) -> Result<(), FleaConnectorError> {
-        let mut devices = Self::get_available_devices(name)?;
+    /// Validate that `port` is the port of a `FleaScope` device among `ports`
+    fn validate_port(
+        name: Option<&str>,
+        port: &str,
+        ports: Vec<serialport::SerialPortInfo>,
+    ) -> Result<(), FleaConnectorError> {
+        let mut devices = Self::devices_among(ports, name);
+        // Enumeration yields device nodes, never the udev symlinks to them.
+        // Unix only: on Windows canonicalize opens the port, which may belong
+        // to another device, and never yields an enumerated `COMn` name.
+        #[cfg(unix)]
+        let target = std::fs::canonicalize(port).ok();
+        #[cfg(not(unix))]
+        let target: Option<std::path::PathBuf> = None;
 
-        if !devices.any(|d| d.port == port) {
+        if !devices.any(|d| d.port == port || target.as_deref() == Some(d.port.as_ref())) {
             return Err(FleaConnectorError::InvalidPort {
                 port: port.to_string(),
             });
@@ -558,6 +570,59 @@ mod tests {
         assert!(matches!(
             FleaConnector::find_device_port(Some("FleaScope"), ports),
             Err(FleaConnectorError::DeviceNotFound { name }) if name == "FleaScope"
+        ));
+    }
+
+    #[test]
+    fn validate_port_accepts_only_the_enumerated_port_of_a_matching_device() {
+        let ports = vec![
+            usb_port("/dev/ttyUSB0", 0x0403, 0x6001, "FT232R USB UART"),
+            usb_port("/dev/ttyACM0", 0x04d8, 0xe66e, "Flea-Scope"),
+        ];
+        let accepts = |name, port| FleaConnector::validate_port(name, port, ports.clone()).is_ok();
+
+        assert!(accepts(None, "/dev/ttyACM0"));
+        assert!(accepts(Some("Flea-Scope"), "/dev/ttyACM0"));
+        assert!(!accepts(Some("bench"), "/dev/ttyACM0"));
+        assert!(!accepts(None, "/dev/ttyUSB0"));
+        assert!(!accepts(None, "/dev/fleascope-no-such-port"));
+    }
+
+    /// udev names a port with links such as `/dev/serial/by-id/...`, which
+    /// serialport does not enumerate.
+    #[cfg(unix)]
+    #[test]
+    fn validate_port_accepts_a_symlink_to_the_port_of_a_matching_device() {
+        let dir = std::env::temp_dir().join(format!("fleascope-by-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The temporary directory may itself be behind a symlink (macOS).
+        let dir = dir.canonicalize().unwrap();
+        let path = |file: &str| dir.join(file).to_str().unwrap().to_string();
+        for (tty, link) in [("ttyACM0", "usb-flea-if00"), ("ttyUSB0", "usb-other-if00")] {
+            std::fs::write(path(tty), "").unwrap();
+            std::os::unix::fs::symlink(tty, path(link)).unwrap();
+        }
+        let ports = vec![
+            usb_port(&path("ttyUSB0"), 0x0403, 0x6001, "FT232R USB UART"),
+            usb_port(&path("ttyACM0"), 0x04d8, 0xe66e, "Flea-Scope"),
+        ];
+        let validate = |name, link| FleaConnector::validate_port(name, &path(link), ports.clone());
+
+        let by_port = validate(None, "usb-flea-if00");
+        let by_name_on_port = validate(Some("Flea-Scope"), "usb-flea-if00");
+        let wrong_name = validate(Some("bench"), "usb-flea-if00");
+        let other_device = validate(None, "usb-other-if00");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(by_port.is_ok(), "{by_port:?}");
+        assert!(by_name_on_port.is_ok(), "{by_name_on_port:?}");
+        assert!(matches!(
+            wrong_name,
+            Err(FleaConnectorError::InvalidPort { port }) if port == path("usb-flea-if00")
+        ));
+        assert!(matches!(
+            other_device,
+            Err(FleaConnectorError::InvalidPort { port }) if port == path("usb-other-if00")
         ));
     }
 
